@@ -12,7 +12,8 @@
 - **Upstream Reference Repository (`upstream`):** `https://github.com/grapedjuice/ytm-rs.git` (Original project)
 - **Upstream Base Version & Commit SHA:** `v0.4.0` @ `14d62b7f7b85de2ada94d39695bd819c1de299b2` (`2026-11-26 01:19:28 +0100`, *"Play on: where the music plays, this computer or speakers on the network (#333)"*)
 - **Active Local Development Branch:** `feature/intelligent-automix` (branched from `main` @ `14d62b7`)
-- **Current Local Checkpoint Commit:** `ffdcfc65281da7cab4082cfcfd2bd7969d8939ff` (*"feat(automix): establish and validate real-time dual-deck audio foundation"*)
+- **Current Local Checkpoint Commit:** `93314fe` (*"feat(automix): implement native musical feature extraction and universal hardware compatibility engine"*)
+- **Historical Foundation Checkpoint:** `ffdcfc65281da7cab4082cfcfd2bd7969d8939ff` (Phase 1.1 real-time dual-deck audio foundation)
 - **License:** `GPL-3.0-only` (`Cargo.toml` L5, `LICENSE`). Preserve all upstream copyright/attribution and verify GPL-3.0 compatibility for every new dependency and model weight.
 
 ### Development Policy
@@ -54,9 +55,9 @@
   - **Phase 2 Musical Feature Extraction & Hardware Compatibility (Fully Implemented & Verified):**
     - Located under `src/automix/analysis/` (`preprocess`, `stft`, `energy`, `onset`, `tempo`, `chroma`, `timeline`, `budget`, `worker`, `tests`, `simulated_tests`).
     - 100% native Rust CPU-based DSP pipeline. Zero GPU, CUDA, DirectML, or neural model dependencies.
-    - Verified throughput: **$264\times–400\times$ real-time** across Profiles A–G.
-    - Verified memory footprint: **$160–431\text{ KiB}$ per analyzed minute** (strictly $< 1\text{ MiB}$ limit).
-  - **Test Baseline:** **728 passed, 0 failed, 47 ignored** (`cargo test --locked`), **0 clippy warnings** (`cargo clippy --locked --all-targets -- -D warnings`).
+    - Verified throughput: **$124\times–182\times$ real-time** across Profiles A–G on verified 30.0s stereo fixture.
+    - Verified memory footprint: **$157–427\text{ KiB}$ per analyzed minute** (strictly $< 1\text{ MiB}$ limit).
+  - **Test Baseline:** **736 passed, 0 failed, 47 ignored** (`cargo test --locked`), **0 clippy warnings** (`cargo clippy --locked --all-targets -- -D warnings`).
 - **Existing Reusable Crates Already in `Cargo.lock`:** `rtrb 0.4.1`, `realfft 3.5.1`, `rustfft 6.4.1`, `crossbeam-channel 0.5.17`, `rodio 0.22.2`, `symphonia 0.5.5`, `rusty-opus 1.0.2`, `tokio 1.53.2`, `windows 0.62.2`.
 - **Do-Not-Touch Auth/Security Files:** `src/vault.rs`, `src/login.rs`, `src/webmusic.rs` (`Session`), `src/ytmapi.rs`, `src/turnstile.rs`, `src/lastfm.rs`, `src/listenbrainz.rs`, `src/transfer/*`, `src/proxy.rs`.
 

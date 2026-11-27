@@ -10,8 +10,10 @@
 ```mermaid
 flowchart LR
     P0["P0: Setup & Audit"] --> P1["P1: Dual-Deck RT Audio"]
-    P1 --> P2["P2: Native MIR Features"]
-    P2 --> P3["P3: Beats, Downbeats & Phrases"]
+    P1 --> P1_1["P1.1: Safety & DSP Audit"]
+    P1_1 --> P2["P2: Native MIR Features"]
+    P2 --> P2_1["P2.1: Supplementary Audit & Edge Cases"]
+    P2_1 --> P3["P3: Beats, Downbeats & Phrases"]
     P3 --> P4["P4: Vocals & Structure"]
     P4 --> P5["P5: Harmony, Melody & Energy"]
     P5 --> P6["P6: Candidate Gen & Scoring"]
@@ -30,35 +32,45 @@ flowchart LR
 
 ## Phase-by-Phase Engineering Plan
 
-### Phase 0: Repository Setup, Environment Verification & Architecture Audit *(Current Phase)*
+### Phase 0: Repository Setup, Environment Verification & Architecture Audit *(COMPLETED — 2026-11-26; see `PHASE_0_REPORT.md`)*
 - **Objectives:** Clone official upstream `ytm-rs`, verify toolchain & hardware, establish reproducible baseline builds/tests/benchmarks, audit full architecture & audio pipeline, assess dual-deck feasibility, evaluate technologies, and produce engineering documentation.
 - **Scope:** Read-only audit + `docs/automix/*` documentation; zero AutoMix code or dependency additions.
 - **Prerequisites:** Workspace access, Git, Rust toolchain, MSVC Build Tools.
 - **Acceptance Criteria:** All 16 criteria in Section 20 of the Phase 0 specification satisfied or explicitly documented with exact blockers/manual-verification status.
 - **Regression Tests:** Upstream `cargo test --locked` (692 passing) and `cargo clippy --locked --all-targets -- -D warnings`.
 - **Performance Validation:** Baseline startup, idle CPU/RAM/GPU/threads, and executable sizes documented in `PERFORMANCE_BASELINE.md`.
-- **Risks:** Release build Fat-LTO memory pressure on 16 GB RAM; rustup proxy shims missing from `~/.cargo/bin`.
+- **Risks:** Empirical release toolchain crash (`0xc0000005`) under LLVM 22.1.6 / rustc 1.97.0 with fat LTO and `codegen-units=1`; mitigated via documented `CARGO_PROFILE_RELEASE_LTO=off` and `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16` environment overrides.
 - **Rollback Strategy:** Pure documentation branch `feature/intelligent-automix`; upstream `main` untouched.
 
 ### Phase 1: Real-Time Audio Infrastructure & Sample-Accurate Dual-Deck Playback *(COMPLETED — 2026-11-26; see `PHASE_1_REPORT.md`, `DUAL_DECK_ENGINE.md`, `PHASE_1_BENCHMARKS.md`)*
 - **Status:** All 19 technical acceptance criteria **PASS** (`705` tests passing, `0` failures, `0` clippy warnings, `0` RT heap allocations, `0`-frame scheduling error, `1.1–4.2 µs` median block latency in Release; live hardware/streaming listening QA marked `MANUAL VERIFICATION REQUIRED`).
 - **Actual Implementation:** `src/automix/{mod,buffer,clock,deck,decoder,mixer,transition,controller,diagnostics,tests}.rs` using `rtrb 0.4.1` (zero transitive deps) and a pure-Rust 16-zero Blackman windowed-sinc resampler (no `rubato` needed for Phase 1), gated behind `YTM_AUTOMIX_DEV` (disabled by default).
 
+### Phase 1.1: Dual-Deck Validation, Real-Time Safety Audit & Resampler Stabilization *(COMPLETED — 2026-11-27; see `PHASE_1_1_REPORT.md`, `RESAMPLER_VALIDATION.md`, `REALTIME_SAFETY_AUDIT.md`, `PHASE_1_1_BENCHMARKS.md`)*
+- **Status:** All defects D-01 through D-08 resolved. 48-zero Kaiser sinc resampler validated ($> 99.1\text{ dB}$ stopband attenuation, $< 0.03\text{ dB}$ ripple, $-120.5\text{ dB}$ RMS error). Level RTS-1 real-time safety verified (strictly zero allocations/deallocations on RT audio thread). Baseline: 713 passing tests, 0 failures, 0 clippy warnings.
+
 ### Phase 2: Native Musical Feature Extraction & Universal Hardware Compatibility Engine *(COMPLETED — 2026-11-27; see `HARDWARE_COMPATIBILITY.md`, `ADAPTIVE_PROCESSING_ARCHITECTURE.md`, `LOW_END_PERFORMANCE_VALIDATION.md`)*
-- **Status:** All acceptance criteria **PASS** (`728` tests passing, `0` failures, `0` clippy warnings, measured release throughput **$264\times–400\times$ real-time** across Profiles A–G, timeline memory **$160–431\text{ KiB}$/min** strictly below 1 MiB limit).
+- **Status:** All acceptance criteria **PASS** (`728` tests passing, `0` failures, `0` clippy warnings).
 - **Actual Implementation:** `src/automix/analysis/{mod,preprocess,stft,energy,onset,tempo,chroma,timeline,budget,worker,tests,simulated_tests}.rs` using pure-Rust CPU DSP, preallocated `realfft` plans, single `"automix-analysis"` thread with cooperative chunking, and hysteresis buffer starvation throttling. Zero GPU or AI inference dependencies.
 
-### Phase 3: Beat, Downbeat & Phrase Detection
-- **Objectives:** Implement Tier 1 BPM estimation, beat-grid tracking, half/double-time disambiguation, tempo-stability scoring, downbeat phase estimation, and 4/8/16-bar phrase boundary alignment; optionally evaluate a Tier 2 lightweight beat/downbeat ONNX model for complex non-4/4 or live-drummer material.
+### Phase 2.1: Supplementary Analysis Audit, Fixture Calibration & Edge Case Validation *(COMPLETED — 2026-11-27; see `HARDWARE_COMPATIBILITY.md`, `ADAPTIVE_PROCESSING_ARCHITECTURE.md`, `LOW_END_PERFORMANCE_VALIDATION.md`)*
+- **Status:** Benchmark fixture calibrated to exact 30.0s stereo specification ($1,323,000$ frames = $2,646,000$ interleaved samples $\approx 10.09\text{ MiB}$ f32 PCM). Measured release throughput: **$124\times–182\times$ real-time** across Profiles A–G. Timeline memory: **$157–427\text{ KiB}$/min** strictly below 1 MiB limit. All 9 playback protection edge cases (sub-2s buffers, short tracks, EOS, paused playback, deadline expiration during suspension, decoder failure, cancellation latency $\le 25\text{ ms}$, recovery after pressure, uninitialized telemetry) implemented and verified. Baseline: **736 passed, 0 failed, 47 ignored**, 0 clippy warnings.
+
+### Phase 3: Beat, Downbeat & Phrase Detection *(PROPOSED — Awaiting User Authorization; DO NOT IMPLEMENT YET)*
+- **Objectives:** Implement deterministic native CPU beat tracking, beat-grid alignment, tempo stability scoring, downbeat estimation, and phrase grouping; handle variable tempo, swing, syncopation, irregular meter, and non-rhythmic material.
 - **Scope:** `src/automix/analysis/rhythm.rs`.
-- **Prerequisites:** Phase 2 onset strength & multi-band spectral features.
-- **Acceptance Criteria:**
-  - >= 95% BPM accuracy (within ±0.5% or octave-consistent) and <= 15 ms median beat-phase error on synthetic click/drum grids and licensed/synthetic multi-tempo fixtures (60–180 BPM, variable swing, tempo drift).
-  - Correctly flags low-confidence / beatless / ambient / spoken-word tracks so planner avoids forced beat-matching.
-- **Regression Tests:** Synthetic click tracks, half-time/double-time traps, tempo-ramping tracks, and ambient/speech non-rhythmic fixtures.
-- **Performance Validation:** <= 120 ms per 45 s window in Release on single worker thread.
-- **Risks:** Octave errors (70 vs 140 BPM) and downbeat phase off by 1–2 beats; mitigated via joint tempo-prior + spectral-change novelty at bar boundaries.
-- **Rollback Strategy:** Confidence threshold falls back cleanly to non-beat-locked phrase/energy transitions.
+- **Prerequisites:** Phase 2 and 2.1 verified feature extraction pipelines.
+- **Revised Proposed Acceptance Criteria:**
+  - **BPM Accuracy**: Report exact BPM accuracy (within $\pm 0.5\text{ BPM}$) and octave-tolerant accuracy ($\times 0.5, \times 2$) separately across synthetic click tracks, drum loops, and real-world audio fixtures (60–200 BPM).
+  - **Beat Detection Metrics**: Formally report precision, recall, F1-score, median timing error ($\le 15\text{ ms}$ target on clean electronic grids), P95 timing error, and temporal coverage.
+  - **Downbeat Detection**: Measure downbeat accuracy independently from beat tracking; do not assume 4/4 meter by default.
+  - **Phrase Grouping**: Present phrase grouping as heuristic rhythmic boundary candidates rather than confirmed musical ground-truth structure without supporting acoustic evidence.
+  - **Musical Edge Cases**: Explicitly test and document handling of irregular meter (3/4, 5/4, 7/8), variable tempo / rubato, swing, syncopation, and beatless / ambient / spoken-word content (must emit low-confidence flags rather than hallucinating false grids).
+  - **Hardware-Aware Performance**: Native CPU rhythmic analysis remains the primary implementation. Target throughput: $\ge 20\times$ real-time on Category A, $\ge 50\times$ on Category B/C.
+  - **Optional AI Evaluation**: Defer optional ONNX rhythmic model evaluation until native CPU accuracy, memory footprint, and latency have been thoroughly measured.
+- **Regression Tests:** Synthetic click tracks, irregular time signatures, swing tracks, tempo ramps, and ambient speech fixtures.
+- **Performance Validation:** Measured wall-clock time and peak memory across Categories A, B, and C.
+- **Rollback Strategy:** Low-confidence rhythmic flags fall back cleanly to non-beat-locked energy/silence transitions.
 
 ### Phase 4: Vocal Activity & Musical Structure Analysis
 - **Objectives:** Detect frame-level vocal activity probability, vocal phrase start/end intervals, and structural boundaries (intro, verse/chorus energy shifts, beat-only beds, outro, cold ending). Combine Tier 1 spectral/harmonic-percussive heuristics with Tier 2 lightweight local ONNX vocal activity detection (`ort` or `tract-onnx`, CPU EP).

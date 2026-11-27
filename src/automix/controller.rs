@@ -64,7 +64,7 @@ impl AutoMixController {
 
         let worker_a = DecodeWorker::spawn("automix-dec-a", diagnostics.clone());
         let worker_b = DecodeWorker::spawn("automix-dec-b", diagnostics);
-        let analysis_worker = Some(AnalysisWorker::new(PlaybackProtectionMonitor::default()));
+        let analysis_worker = Some(AnalysisWorker::new(PlaybackProtectionMonitor::for_capacity(config.buffer_ms as usize)));
 
         let controller = Self {
             config,
@@ -371,7 +371,11 @@ impl AutoMixController {
         if let Some(worker) = &self.analysis_worker {
             let fill_frames = self.primary_buffer_occupancy_frames();
             let fill_ms = self.format.ms_for_frames(fill_frames as u64) as usize;
-            worker.monitor().update_buffer_level(fill_ms);
+            if self.primary.generation > 0 && !self.primary.is_eos() {
+                worker.monitor().update_buffer_level(fill_ms);
+            } else {
+                worker.monitor().force_unthrottle();
+            }
 
             while let Some(progress) = worker.poll_progress() {
                 if self.primary.generation == progress.job_id {

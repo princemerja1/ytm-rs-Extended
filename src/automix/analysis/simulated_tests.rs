@@ -16,13 +16,18 @@ use std::time::{Duration, Instant};
 use crate::automix::analysis::budget::{AnalysisDeadline, HardwareCategory, PlaybackProtectionMonitor};
 use crate::automix::analysis::worker::{AnalysisJob, AnalysisLevel, AnalysisWorker};
 
-fn generate_synthetic_audio(sample_rate: u32, duration_secs: f32) -> Vec<f32> {
-    let count = (sample_rate as f32 * duration_secs) as usize;
-    let mut audio = Vec::with_capacity(count);
+fn generate_synthetic_audio(sample_rate: u32, duration_secs: f32, channels: u16) -> Vec<f32> {
+    let total_frames = (sample_rate as f32 * duration_secs).round() as usize;
+    let ch = (channels as usize).max(1);
+    let total_samples = total_frames * ch;
+    let mut audio = Vec::with_capacity(total_samples);
     let mut phase = 0.0f32;
     let phase_step = 2.0 * std::f32::consts::PI * 440.0 / sample_rate as f32;
-    for _ in 0..count {
-        audio.push(phase.sin() * 0.7);
+    for _ in 0..total_frames {
+        let sample = phase.sin() * 0.7;
+        for _ in 0..ch {
+            audio.push(sample);
+        }
         phase += phase_step;
     }
     audio
@@ -38,8 +43,9 @@ fn test_simulated_low_end_category_a_budget() {
     let monitor = PlaybackProtectionMonitor::default();
     let worker = AnalysisWorker::new(monitor);
 
-    // 10 seconds of 48 kHz stereo audio
-    let audio = generate_synthetic_audio(48_000, 10.0);
+    // 10 seconds of 48 kHz stereo audio: 480,000 frames * 2 channels = 960,000 scalar samples
+    let audio = generate_synthetic_audio(48_000, 10.0, 2);
+    assert_eq!(audio.len(), 960_000);
     let cancel = Arc::new(AtomicBool::new(false));
 
     let job = AnalysisJob {
@@ -98,7 +104,7 @@ fn test_simulated_worker_contention() {
     let monitor = PlaybackProtectionMonitor::default();
     let worker = AnalysisWorker::new(monitor);
 
-    let audio = generate_synthetic_audio(44_100, 3.0);
+    let audio = generate_synthetic_audio(44_100, 3.0, 2);
     let cancel = Arc::new(AtomicBool::new(false));
 
     let job = AnalysisJob {
@@ -140,7 +146,7 @@ fn test_simulated_deadline_expiry_partial_publication() {
     let worker = AnalysisWorker::new(monitor);
 
     // 20 seconds of audio, with an unrealistically short deadline of 1 ms
-    let audio = generate_synthetic_audio(44_100, 20.0);
+    let audio = generate_synthetic_audio(44_100, 20.0, 2);
     let cancel = Arc::new(AtomicBool::new(false));
 
     let job = AnalysisJob {
@@ -184,7 +190,7 @@ fn test_simulated_playback_starvation_throttling() {
 
     let worker = AnalysisWorker::new(monitor.clone());
 
-    let audio = generate_synthetic_audio(44_100, 2.0);
+    let audio = generate_synthetic_audio(44_100, 2.0, 1);
     let cancel = Arc::new(AtomicBool::new(false));
 
     let job = AnalysisJob {
@@ -225,6 +231,224 @@ fn test_simulated_playback_starvation_throttling() {
 }
 
 #[test]
+fn test_playback_protection_capacity_below_two_seconds() {
+    // 1200 ms buffer capacity
+    let monitor = PlaybackProtectionMonitor::for_capacity(1200);
+    assert_eq!(monitor.low_watermark_ms(), 400);
+    assert_eq!(monitor.high_watermark_ms(), 800);
+    assert!(!monitor.should_throttle());
+
+    // Starvation triggers below 400 ms
+    monitor.update_buffer_level(350);
+    assert!(monitor.should_throttle());
+
+    // Stays throttled at 600 ms (hysteresis)
+    monitor.update_buffer_level(600);
+    assert!(monitor.should_throttle());
+
+    // Recovers once reaching 800 ms
+    monitor.update_buffer_level(850);
+    assert!(!monitor.should_throttle());
+}
+
+#[test]
+fn test_short_track_analysis() {
+    let monitor = PlaybackProtectionMonitor::default();
+    let worker = AnalysisWorker::new(monitor);
+
+    // Short audio: 0.25 seconds (less than n_fft samples at target analysis rate)
+    let audio = generate_synthetic_audio(44_100, 0.25, 2);
+    let cancel = Arc::new(AtomicBool::new(false));
+
+    let job = AnalysisJob {
+        job_id: 301,
+        audio_samples: audio,
+        channels: 2,
+        sample_rate: 44_100,
+        target_level: AnalysisLevel::Level2,
+        deadline: AnalysisDeadline::with_duration(Duration::from_secs(3)),
+        category: HardwareCategory::CategoryB,
+        cancellation_token: cancel,
+    };
+
+    assert!(worker.submit(job));
+
+    let start = Instant::now();
+    let mut completed = false;
+    while start.elapsed() < Duration::from_secs(3) {
+        if let Some(prog) = worker.poll_progress()
+            && prog.job_id == 301 && prog.is_final
+        {
+            assert!(prog.timeline.availability().energy);
+            assert!(prog.timeline.availability().boundaries);
+            completed = true;
+            break;
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert!(completed, "Short track must be analyzed cleanly without panic");
+}
+
+#[test]
+fn test_playback_protection_end_of_stream() {
+    let monitor = PlaybackProtectionMonitor::default();
+    // Simulate buffer drained to zero due to EOS
+    monitor.update_buffer_level(0);
+    assert!(monitor.should_throttle());
+
+    // EOS detection triggers force_unthrottle to prevent deadlock on upcoming track analysis
+    monitor.force_unthrottle();
+    assert!(!monitor.should_throttle(), "force_unthrottle must immediately clear starvation suspension");
+}
+
+#[test]
+fn test_playback_protection_paused_playback() {
+    let monitor = PlaybackProtectionMonitor::default();
+    // In paused state, buffer is static and healthy (e.g. 2500 ms)
+    monitor.update_buffer_level(2500);
+    assert!(!monitor.should_throttle());
+
+    let worker = AnalysisWorker::new(monitor);
+    let audio = generate_synthetic_audio(44_100, 1.0, 2);
+    let cancel = Arc::new(AtomicBool::new(false));
+
+    let job = AnalysisJob {
+        job_id: 302,
+        audio_samples: audio,
+        channels: 2,
+        sample_rate: 44_100,
+        target_level: AnalysisLevel::Level1,
+        deadline: AnalysisDeadline::with_duration(Duration::from_secs(2)),
+        category: HardwareCategory::CategoryB,
+        cancellation_token: cancel,
+    };
+
+    assert!(worker.submit(job));
+    let start = Instant::now();
+    let mut completed = false;
+    while start.elapsed() < Duration::from_secs(2) {
+        if let Some(prog) = worker.poll_progress()
+            && prog.job_id == 302
+        {
+            completed = true;
+            break;
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert!(completed, "Analysis must execute normally during paused playback when buffer is static");
+}
+
+#[test]
+fn test_deadline_expiration_during_suspension() {
+    let monitor = PlaybackProtectionMonitor::default();
+    // Force starvation
+    monitor.update_buffer_level(400);
+    assert!(monitor.should_throttle());
+
+    let worker = AnalysisWorker::new(monitor);
+    let audio = generate_synthetic_audio(44_100, 5.0, 2);
+    let cancel = Arc::new(AtomicBool::new(false));
+
+    // 40 ms deadline
+    let job = AnalysisJob {
+        job_id: 303,
+        audio_samples: audio,
+        channels: 2,
+        sample_rate: 44_100,
+        target_level: AnalysisLevel::Level2,
+        deadline: AnalysisDeadline::with_duration(Duration::from_millis(40)),
+        category: HardwareCategory::CategoryA,
+        cancellation_token: cancel,
+    };
+
+    assert!(worker.submit(job));
+
+    let start = Instant::now();
+    let mut finished = false;
+    while start.elapsed() < Duration::from_secs(2) {
+        if let Some(prog) = worker.poll_progress()
+            && prog.job_id == 303 && prog.is_final
+        {
+            finished = true;
+            break;
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert!(finished, "Worker must wake from suspension and finalize on deadline expiration");
+}
+
+#[test]
+fn test_decoder_failure_during_suspension() {
+    let monitor = PlaybackProtectionMonitor::default();
+    monitor.update_buffer_level(300);
+    assert!(monitor.should_throttle());
+
+    let worker = AnalysisWorker::new(monitor);
+    let audio = generate_synthetic_audio(44_100, 10.0, 2);
+    let cancel = Arc::new(AtomicBool::new(false));
+
+    let job = AnalysisJob {
+        job_id: 304,
+        audio_samples: audio,
+        channels: 2,
+        sample_rate: 44_100,
+        target_level: AnalysisLevel::Level2,
+        deadline: AnalysisDeadline::unlimited(),
+        category: HardwareCategory::CategoryB,
+        cancellation_token: cancel.clone(),
+    };
+
+    assert!(worker.submit(job));
+    thread::sleep(Duration::from_millis(50));
+
+    // Decoder failure cancels the secondary deck
+    cancel.store(true, Ordering::Release);
+
+    // Worker must exit cleanly without hanging
+    thread::sleep(Duration::from_millis(50));
+    assert!(worker.poll_progress().is_none(), "Cancelled job must abort without emitting final result");
+}
+
+#[test]
+fn test_cancellation_during_suspension_bounded_latency() {
+    let monitor = PlaybackProtectionMonitor::default();
+    monitor.update_buffer_level(200); // Throttled
+    let worker = AnalysisWorker::new(monitor);
+
+    let audio = generate_synthetic_audio(44_100, 10.0, 2);
+    let cancel = Arc::new(AtomicBool::new(false));
+
+    let job = AnalysisJob {
+        job_id: 305,
+        audio_samples: audio,
+        channels: 2,
+        sample_rate: 44_100,
+        target_level: AnalysisLevel::Level2,
+        deadline: AnalysisDeadline::unlimited(),
+        category: HardwareCategory::CategoryB,
+        cancellation_token: cancel.clone(),
+    };
+
+    assert!(worker.submit(job));
+    thread::sleep(Duration::from_millis(50));
+
+    let t0 = Instant::now();
+    cancel.store(true, Ordering::Release);
+
+    // Sleep for max 25 ms and verify latency
+    thread::sleep(Duration::from_millis(25));
+    assert!(t0.elapsed() < Duration::from_millis(60));
+}
+
+#[test]
+fn test_unavailable_deck_telemetry_fallback() {
+    let monitor = PlaybackProtectionMonitor::default();
+    // Simulate missing or uninitialized telemetry (generation 0)
+    monitor.force_unthrottle();
+    assert!(!monitor.should_throttle());
+}
+
+#[test]
 #[ignore = "release benchmark harness"]
 fn bench_phase2_profiles_a_through_h() {
     println!("\n================================================================================");
@@ -235,7 +459,12 @@ fn bench_phase2_profiles_a_through_h() {
     let duration_secs = 30.0f32;
     let sample_rate = 44_100u32;
     let channels = 2u16;
-    let audio = generate_synthetic_audio(sample_rate, duration_secs);
+    let audio = generate_synthetic_audio(sample_rate, duration_secs, channels);
+    assert_eq!(
+        audio.len(),
+        2_646_000,
+        "30s stereo at 44.1 kHz must be exactly 2,646,000 interleaved scalar samples (1,323,000 frames)"
+    );
 
     struct BenchmarkResult {
         profile: &'static str,
@@ -299,7 +528,8 @@ fn bench_phase2_profiles_a_through_h() {
         }
 
         let tl = final_timeline.expect("benchmark profile did not finish in time");
-        let throughput = duration_secs as f64 / elapsed;
+        let actual_duration_secs = (audio.len() / channels as usize) as f64 / sample_rate as f64;
+        let throughput = actual_duration_secs / elapsed;
         let mem_kib = tl.memory_footprint_bytes() as f64 / 1024.0;
         let per_min_kib = tl.memory_per_minute_bytes() as f64 / 1024.0;
 

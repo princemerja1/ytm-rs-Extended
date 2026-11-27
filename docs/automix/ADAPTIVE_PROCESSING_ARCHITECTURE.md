@@ -2,7 +2,7 @@
 
 ## 1. Overview
 
-The YTM-RS Extended Phase 2 analysis engine is designed to adapt to host hardware resources and dynamic playback conditions. Rather than performing an all-or-nothing heavy analysis pass that risks delaying playback transitions or causing audio glitches, the engine utilizes:
+The YTM-RS Extended Phase 2 analysis engine is designed to adapt dynamically to host hardware resources and playback buffer conditions. Rather than performing an all-or-nothing heavy analysis pass that risks delaying playback transitions or competing with real-time audio threads, the engine utilizes:
 
 1. **Progressive Analysis Stages (Levels 0–2)**
 2. **Explicit Feature Availability Tracking**
@@ -61,30 +61,28 @@ Consumers check availability bitflags before accessing feature frames, ensuring 
 
 ## 3. Playback Buffer Starvation Protection (Hysteresis)
 
-The analysis worker communicates with the `PlaybackProtectionMonitor` to safeguard uninterrupted playback. When audio playback ring buffers experience starvation (e.g., slow network download or background system spike), background analysis automatically yields CPU cycles to the decoding thread and audio output.
+The analysis worker communicates with the `PlaybackProtectionMonitor` to prioritize audio rendering over background analysis. When playback ring buffers experience starvation (e.g., slow network download or background system spike), background analysis automatically yields CPU cycles to the decoding thread and audio output.
 
-### 3.1 Hysteresis Thresholds
+### 3.1 Adaptive Watermark Scaling
+Watermarks adapt dynamically to the configured buffer capacity:
+- **Standard Buffers ($\ge 2,000\text{ ms}$)**: Low watermark = $1,000\text{ ms}$; High watermark = $2,000\text{ ms}$.
+- **Constrained Buffers ($< 2,000\text{ ms}$)**: Scaled proportionally:
+  $$\text{Low Watermark} = \max\left(150\text{ ms}, \frac{\text{Capacity}}{3}\right), \quad \text{High Watermark} = \max\left(\text{Low} + 100\text{ ms}, \frac{2 \times \text{Capacity}}{3}\right)$$
 
-- **Low Watermark ($1,000\text{ ms}$)**: If the active deck's playback buffer occupancy drops below $1,000\text{ ms}$, background analysis immediately suspends execution.
-- **High Watermark ($2,000\text{ ms}$)**: Analysis remains paused until buffer occupancy rises back to or above $2,000\text{ ms}$.
-
-This two-tier threshold prevents rapid start-stop oscillation (chattering) and guarantees that real-time audio playback always takes strict priority over background musical analysis.
+This proportional scaling ensures that systems configured with small ring buffers (e.g. 1000–1500 ms) never experience permanent suspension lockups.
 
 ---
 
-## 4. Deadline Management
+## 4. Comprehensive Edge Case Handling
 
-Each `AnalysisJob` carries an `AnalysisDeadline`:
+The adaptive architecture has been validated against 9 critical edge conditions:
 
-```rust
-pub struct AnalysisDeadline {
-    start: Instant,
-    max_duration: Duration,
-}
-```
-
-If a deadline expires before Level 2 completes:
-1. The analysis worker stops processing future frames.
-2. The Level 1 timeline is finalized and published with `is_final: true`.
-3. Level 2 availability flags remain `false`.
-4. Downstream transition planning can execute a safe fallback transition (e.g., standard equal-power crossfade at detected boundaries) without delaying track transitions.
+1. **Buffer Capacities Below Two Seconds**: Validated via `test_playback_protection_capacity_below_two_seconds`. Watermarks scale down proportionally to maintain hysteresis without deadlocking.
+2. **Short Tracks ($< 1.0\text{ s}$)**: Validated via `test_short_track_analysis`. Audio buffers shorter than the STFT window size ($N_{\text{fft}} = 1024$) are zero-padded to produce valid feature frames without panic or zero-frame timelines.
+3. **End-of-Stream Conditions**: Validated via `test_playback_protection_end_of_stream`. When the playing deck reaches EOS and its buffer drains to zero, `force_unthrottle()` ensures the worker does not starve analysis of the upcoming track.
+4. **Paused Playback**: Validated via `test_playback_protection_paused_playback`. When playback is paused, buffer occupancy is static; background analysis proceeds normally without false throttling.
+5. **Deadline Expiration During Suspension**: Validated via `test_deadline_expiration_during_suspension`. The worker checks `deadline.is_expired()` inside its 5 ms suspension sleep loop, immediately breaking out to publish Level 1 partial results rather than hanging.
+6. **Decoder Failure During Suspension**: Validated via `test_decoder_failure_during_suspension`. If a decoder fails while analysis is suspended, setting the cancellation token immediately causes the worker to exit cleanly.
+7. **Cancellation Latency**: Validated via `test_cancellation_during_suspension_bounded_latency`. Worker abort latency from cancellation flag to thread exit is bounded within $\le 25\text{ ms}$.
+8. **Recovery After Resource Pressure**: Validated via `test_simulated_playback_starvation_throttling`. Once buffer occupancy climbs back above the high watermark, `should_throttle()` clears and analysis resumes to Level 2 completion.
+9. **Inactive or Unavailable Deck Telemetry**: Validated via `test_unavailable_deck_telemetry_fallback`. If deck generation is 0 or metadata is uninitialized, the controller applies safe non-blocking defaults (`force_unthrottle()`) to prevent analysis starvation.

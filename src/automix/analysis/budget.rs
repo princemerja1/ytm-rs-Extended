@@ -159,6 +159,30 @@ impl PlaybackProtectionMonitor {
         }
     }
 
+    /// Automatically scale watermarks based on buffer capacity (e.g. for buffers < 2000 ms).
+    pub fn for_capacity(capacity_ms: usize) -> Self {
+        if capacity_ms < 2000 {
+            let low = (capacity_ms / 3).max(150);
+            let high = (capacity_ms * 2 / 3).max(low + 100);
+            Self::new(low, high)
+        } else {
+            Self::new(1000, 2000)
+        }
+    }
+
+    /// Explicitly release throttling (e.g. at end of stream, when deck is stopped/paused, or on unbuffered states).
+    pub fn force_unthrottle(&self) {
+        self.is_throttled.store(false, Ordering::Release);
+    }
+
+    pub fn low_watermark_ms(&self) -> usize {
+        self.low_watermark_ms
+    }
+
+    pub fn high_watermark_ms(&self) -> usize {
+        self.high_watermark_ms
+    }
+
     /// Update current playback buffer level from audio thread.
     pub fn update_buffer_level(&self, fill_ms: usize) {
         self.buffer_fill_ms.store(fill_ms, Ordering::Relaxed);

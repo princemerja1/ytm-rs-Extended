@@ -241,6 +241,10 @@ impl DeckControl {
         }
     }
 
+    pub fn is_eos(&self) -> bool {
+        self.meta.as_ref().is_some_and(|m| m.is_eos())
+    }
+
     /// Cooperatively cancel the active decode worker and (optionally) the upstream network stream.
     /// `keep_shared`: true when the other deck holds the same `Arc<Shared>` (e.g., repeat-one).
     pub fn cancel_and_clear(&mut self, keep_shared: Option<&Arc<Shared>>) {

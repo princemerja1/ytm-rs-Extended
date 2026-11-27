@@ -111,12 +111,17 @@ impl AnalysisWorker {
         let chunk_frames = job.category.cooperative_chunk_frames();
 
         // 1. Preprocess: downmix and resample
-        let mono_audio = AudioPreprocessor::preprocess_all(
+        let mut mono_audio = AudioPreprocessor::preprocess_all(
             &job.audio_samples,
             job.channels,
             job.sample_rate,
             target_rate,
         );
+
+        let n_fft = 1024;
+        if !mono_audio.is_empty() && mono_audio.len() < n_fft {
+            mono_audio.resize(n_fft, 0.0);
+        }
 
         if job.cancellation_token.load(Ordering::Relaxed) {
             return;
@@ -124,7 +129,7 @@ impl AnalysisWorker {
 
         let stft_config = StftConfig {
             sample_rate: target_rate,
-            n_fft: 1024,
+            n_fft,
             hop_size,
             window: crate::automix::analysis::stft::WindowKind::Hann,
         };
@@ -154,6 +159,9 @@ impl AnalysisWorker {
             while monitor.should_throttle() {
                 if job.cancellation_token.load(Ordering::Relaxed) {
                     return;
+                }
+                if job.deadline.is_expired() {
+                    break;
                 }
                 thread::sleep(Duration::from_millis(5));
             }
