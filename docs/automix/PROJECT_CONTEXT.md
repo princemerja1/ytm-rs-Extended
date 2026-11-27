@@ -12,8 +12,8 @@
 - **Upstream Reference Repository (`upstream`):** `https://github.com/grapedjuice/ytm-rs.git` (Original project)
 - **Upstream Base Version & Commit SHA:** `v0.4.0` @ `14d62b7f7b85de2ada94d39695bd819c1de299b2` (`2026-11-26 01:19:28 +0100`, *"Play on: where the music plays, this computer or speakers on the network (#333)"*)
 - **Active Local Development Branch:** `feature/intelligent-automix` (branched from `main` @ `14d62b7`)
-- **Current Local Checkpoint Commit:** `93314fe` (*"feat(automix): implement native musical feature extraction and universal hardware compatibility engine"*)
-- **Historical Foundation Checkpoint:** `ffdcfc65281da7cab4082cfcfd2bd7969d8939ff` (Phase 1.1 real-time dual-deck audio foundation)
+- **Current Local Checkpoint Commit:** `b4bf2b9` / `feature/intelligent-automix` (*Phase 2.1 audit complete, calibrated benchmarks, and edge cases*)
+- **Historical Foundation Checkpoints:** `ffdcfc65281da7cab4082cfcfd2bd7969d8939ff` (Phase 1.1 real-time dual-deck foundation), `93314fe` (Phase 2 feature extraction implementation)
 - **License:** `GPL-3.0-only` (`Cargo.toml` L5, `LICENSE`). Preserve all upstream copyright/attribution and verify GPL-3.0 compatibility for every new dependency and model weight.
 
 ### Development Policy
