@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 use crate::audio::AudioStatus;
 use crate::stream::Shared;
 
+use super::analysis::{AnalysisWorker, FeatureTimeline, PlaybackProtectionMonitor};
 use super::buffer::pcm_ring;
 use super::deck::DeckControl;
 use super::decoder::{BoxedAudioSource, DecodeJob, DecodeWorker};
@@ -50,6 +51,7 @@ pub struct AutoMixController {
     channels: MixerChannels,
     armed_schedule: Option<TransitionSchedule>,
     last_diag_log: Instant,
+    analysis_worker: Option<AnalysisWorker>,
 }
 
 impl AutoMixController {
@@ -62,6 +64,7 @@ impl AutoMixController {
 
         let worker_a = DecodeWorker::spawn("automix-dec-a", diagnostics.clone());
         let worker_b = DecodeWorker::spawn("automix-dec-b", diagnostics);
+        let analysis_worker = Some(AnalysisWorker::new(PlaybackProtectionMonitor::default()));
 
         let controller = Self {
             config,
@@ -75,6 +78,7 @@ impl AutoMixController {
             channels,
             armed_schedule: None,
             last_diag_log: Instant::now(),
+            analysis_worker,
         };
         (controller, mixer)
     }
@@ -131,6 +135,18 @@ impl AutoMixController {
 
     pub fn rendered_frames(&self) -> u64 {
         self.channels.clock_telemetry.rendered_frames()
+    }
+
+    pub fn primary_timeline(&self) -> Option<Arc<FeatureTimeline>> {
+        self.primary.timeline.clone()
+    }
+
+    pub fn secondary_timeline(&self) -> Option<Arc<FeatureTimeline>> {
+        self.secondary.timeline.clone()
+    }
+
+    pub fn analysis_worker(&self) -> Option<&AnalysisWorker> {
+        self.analysis_worker.as_ref()
     }
 
     pub fn set_output_latency_ms(&self, ms: u32) {
@@ -351,6 +367,21 @@ impl AutoMixController {
     /// deck ownership, reclaim dropped buffers, and return high-level notices to `audio::run`.
     pub fn poll(&mut self) -> Vec<ControllerNotice> {
         self.reclaim_dropped();
+
+        if let Some(worker) = &self.analysis_worker {
+            let fill_frames = self.primary_buffer_occupancy_frames();
+            let fill_ms = self.format.ms_for_frames(fill_frames as u64) as usize;
+            worker.monitor().update_buffer_level(fill_ms);
+
+            while let Some(progress) = worker.poll_progress() {
+                if self.primary.generation == progress.job_id {
+                    self.primary.timeline = Some(progress.timeline.clone());
+                } else if self.secondary.generation == progress.job_id {
+                    self.secondary.timeline = Some(progress.timeline);
+                }
+            }
+        }
+
         let mut out = Vec::new();
         while let Ok(ev) = self.channels.event_rx.try_recv() {
             match ev {

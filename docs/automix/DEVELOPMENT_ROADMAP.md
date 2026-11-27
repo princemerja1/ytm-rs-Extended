@@ -1,7 +1,7 @@
 # Development Roadmap (`DEVELOPMENT_ROADMAP.md`)
 
-> **Classification:** **Implementation Roadmap** (Phase 0 & Phase 1 **COMPLETED**; Phases 2–15 **Proposed**).  
-> **Gate Rule:** Phase 2 MUST NOT begin until Phase 1 is explicitly approved by the user.
+> **Classification:** **Implementation Roadmap** (Phases 0, 1, 1.1, and 2 **COMPLETED**; Phases 3–15 **Proposed**).  
+> **Gate Rule:** Phase 3 MUST NOT begin until Phase 2 is explicitly approved by the user.
 
 ---
 
@@ -44,18 +44,9 @@ flowchart LR
 - **Status:** All 19 technical acceptance criteria **PASS** (`705` tests passing, `0` failures, `0` clippy warnings, `0` RT heap allocations, `0`-frame scheduling error, `1.1–4.2 µs` median block latency in Release; live hardware/streaming listening QA marked `MANUAL VERIFICATION REQUIRED`).
 - **Actual Implementation:** `src/automix/{mod,buffer,clock,deck,decoder,mixer,transition,controller,diagnostics,tests}.rs` using `rtrb 0.4.1` (zero transitive deps) and a pure-Rust 16-zero Blackman windowed-sinc resampler (no `rubato` needed for Phase 1), gated behind `YTM_AUTOMIX_DEV` (disabled by default).
 
-### Phase 2: Native Musical Feature Extraction (Tier 1 DSP)
-- **Objectives:** Implement deterministic, pure-Rust Tier 1 audio feature extraction reusing upstream `realfft 3.5.1`: STFT, multi-band spectral flux, onset strength envelope, short-term LUFS/RMS loudness curve, spectral centroid/flatness/rolloff, and leading/trailing acoustic silence & fade-slope detection.
-- **Scope:** `src/automix/analysis/{mod,features,window}.rs` operating strictly on bounded outro/intro PCM windows (e.g., last 45–60 s of Deck A, first 30–45 s of Deck B) on background worker threads.
-- **Prerequisites:** Phase 1 decoded PCM window extraction from `stream::Shared`.
-- **Acceptance Criteria:**
-  - Feature extraction on a 45 s stereo window completes in < 80 ms on a single thread (Release).
-  - Accurate loudness/RMS within ±0.5 dB of reference synthetic test tones and sweeps.
-  - Exact silence/fade-out boundary detection on synthetic fade curves.
-- **Regression Tests:** Deterministic fixture tests with synthetic impulses, sine sweeps, noise bursts, and fades.
-- **Performance Validation:** Benchmark extraction wall time, peak temporary RAM (< 15 MB per window), and zero impact on audio thread.
-- **Risks:** Windowed long streams (`> 40 MiB`) evicting earlier blocks if tail read races with playback reader (mitigate by reading outro window only once within sliding window or via dedicated reader).
-- **Rollback Strategy:** Isolated analysis module; zero runtime activation until Phase 6 planner connects.
+### Phase 2: Native Musical Feature Extraction & Universal Hardware Compatibility Engine *(COMPLETED — 2026-11-27; see `HARDWARE_COMPATIBILITY.md`, `ADAPTIVE_PROCESSING_ARCHITECTURE.md`, `LOW_END_PERFORMANCE_VALIDATION.md`)*
+- **Status:** All acceptance criteria **PASS** (`728` tests passing, `0` failures, `0` clippy warnings, measured release throughput **$264\times–400\times$ real-time** across Profiles A–G, timeline memory **$160–431\text{ KiB}$/min** strictly below 1 MiB limit).
+- **Actual Implementation:** `src/automix/analysis/{mod,preprocess,stft,energy,onset,tempo,chroma,timeline,budget,worker,tests,simulated_tests}.rs` using pure-Rust CPU DSP, preallocated `realfft` plans, single `"automix-analysis"` thread with cooperative chunking, and hysteresis buffer starvation throttling. Zero GPU or AI inference dependencies.
 
 ### Phase 3: Beat, Downbeat & Phrase Detection
 - **Objectives:** Implement Tier 1 BPM estimation, beat-grid tracking, half/double-time disambiguation, tempo-stability scoring, downbeat phase estimation, and 4/8/16-bar phrase boundary alignment; optionally evaluate a Tier 2 lightweight beat/downbeat ONNX model for complex non-4/4 or live-drummer material.

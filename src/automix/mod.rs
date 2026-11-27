@@ -13,6 +13,7 @@
 use std::sync::OnceLock;
 use std::time::Duration;
 
+pub mod analysis;
 pub mod buffer;
 pub mod clock;
 pub mod controller;

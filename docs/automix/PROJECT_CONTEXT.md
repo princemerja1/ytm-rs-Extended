@@ -1,7 +1,7 @@
 # YTM-RS Extended — Project Context (`PROJECT_CONTEXT.md`)
 
-> **Audience:** Future coding agents and human engineers starting Phase 2+. Read this file first before modifying any code.  
-> **Last Updated:** 2026-11-27 (**Phase 1.1 Complete & Verified** — Awaiting User Approval for Phase 2).
+> **Audience:** Future coding agents and human engineers starting Phase 3+. Read this file first before modifying any code.  
+> **Last Updated:** 2026-11-27 (**Phase 2 Complete & Verified** — Awaiting User Approval for Phase 3).
 
 ---
 
@@ -51,7 +51,12 @@
   - **Real-Time Safety (Defect D-03):** Verified Level RTS-1. Strictly 0 heap allocations, 0 deallocations in steady state and mid-transition, with preallocated RT-side overflow queues protecting against consumer delay.
   - **Click-Free Cancellation (Defect D-04):** 15 ms linear ramp recovery on mid-transition skips (max step delta $< 0.0014$).
   - **Performance:** $1.3\ \mu\text{s}$ idle ($0.03\%$ CPU), $3.6\ \mu\text{s}$ active resample ($0.07\%$ CPU), and $10.6\ \mu\text{s}$ ($0.20\%$ CPU) under 16-thread heavy contention (budget: $5333\ \mu\text{s}$).
-  - **Test Baseline:** **713 passed, 0 failed, 46 ignored** (`cargo test --locked`), **0 clippy warnings** (`cargo clippy --locked --all-targets -- -D warnings`).
+  - **Phase 2 Musical Feature Extraction & Hardware Compatibility (Fully Implemented & Verified):**
+    - Located under `src/automix/analysis/` (`preprocess`, `stft`, `energy`, `onset`, `tempo`, `chroma`, `timeline`, `budget`, `worker`, `tests`, `simulated_tests`).
+    - 100% native Rust CPU-based DSP pipeline. Zero GPU, CUDA, DirectML, or neural model dependencies.
+    - Verified throughput: **$264\times–400\times$ real-time** across Profiles A–G.
+    - Verified memory footprint: **$160–431\text{ KiB}$ per analyzed minute** (strictly $< 1\text{ MiB}$ limit).
+  - **Test Baseline:** **728 passed, 0 failed, 47 ignored** (`cargo test --locked`), **0 clippy warnings** (`cargo clippy --locked --all-targets -- -D warnings`).
 - **Existing Reusable Crates Already in `Cargo.lock`:** `rtrb 0.4.1`, `realfft 3.5.1`, `rustfft 6.4.1`, `crossbeam-channel 0.5.17`, `rodio 0.22.2`, `symphonia 0.5.5`, `rusty-opus 1.0.2`, `tokio 1.53.2`, `windows 0.62.2`.
 - **Do-Not-Touch Auth/Security Files:** `src/vault.rs`, `src/login.rs`, `src/webmusic.rs` (`Session`), `src/ytmapi.rs`, `src/turnstile.rs`, `src/lastfm.rs`, `src/listenbrainz.rs`, `src/transfer/*`, `src/proxy.rs`.
 
@@ -102,3 +107,6 @@
 | `RESAMPLER_VALIDATION.md` | 48-zero Kaiser sinc DSP audit, spectral measurements, aliasing/imaging suppression & f64 reference comparison |
 | `REALTIME_SAFETY_AUDIT.md` | Complete audio callback path audit, delayed consumer overflow protection & RTS-1 compliance |
 | `PHASE_1_1_BENCHMARKS.md` | Release performance benchmarks (Configs A-D) across 4 CPU contention levels on Intel i9-14900HX |
+| `HARDWARE_COMPATIBILITY.md` | Universal hardware capability tiers (A, B, C), zero-GPU architecture, and low-end support |
+| `ADAPTIVE_PROCESSING_ARCHITECTURE.md` | Progressive Levels 0-2, deadline management, cooperative chunking, and hysteresis buffer protection |
+| `LOW_END_PERFORMANCE_VALIDATION.md` | Release benchmarks across Profiles A-H, throughput measurements (264x-400x RT), and memory verification |

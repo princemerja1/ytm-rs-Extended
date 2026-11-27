@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::stream::Shared;
 
+use super::analysis::FeatureTimeline;
 use super::buffer::{BufferMeta, PcmConsumer};
 use super::diagnostics::{DeckDiagAtomics, DiagDeckState};
 use super::{AudioFormat, DeckId};
@@ -221,6 +222,7 @@ pub struct DeckControl {
     pub duration_ms: u64,
     pub fallback_duration_ms: u64,
     pub seekable: bool,
+    pub timeline: Option<Arc<FeatureTimeline>>,
 }
 
 impl DeckControl {
@@ -235,6 +237,7 @@ impl DeckControl {
             duration_ms: 0,
             fallback_duration_ms: 0,
             seekable: false,
+            timeline: None,
         }
     }
 
@@ -256,6 +259,7 @@ impl DeckControl {
         self.track_id = None;
         self.duration_ms = 0;
         self.fallback_duration_ms = 0;
+        self.timeline = None;
         self.seekable = false;
     }
 }

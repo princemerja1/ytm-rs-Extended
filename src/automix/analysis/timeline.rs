@@ -1,0 +1,242 @@
+//! Bounded timestamped musical feature timelines.
+//!
+//! Stores progressive analysis results with strict memory boundaries (< 1 MiB per analyzed minute)
+//! and explicit feature availability indicators.
+
+use crate::automix::analysis::chroma::ChromaVector;
+use crate::automix::analysis::energy::{EnergyBoundaries, EnergyFrame};
+use crate::automix::analysis::onset::Transient;
+use crate::automix::analysis::stft::SpectralFeatures;
+use crate::automix::analysis::tempo::TempoEstimation;
+
+/// Explicit availability bitflags for extracted features.
+/// Never populate missing features with dummy zeros; check availability explicitly.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FeatureAvailability {
+    pub energy: bool,
+    pub spectral: bool,
+    pub boundaries: bool,
+    pub onsets: bool,
+    pub tempo: bool,
+    pub chroma: bool,
+}
+
+impl FeatureAvailability {
+    pub const NONE: Self = Self {
+        energy: false,
+        spectral: false,
+        boundaries: false,
+        onsets: false,
+        tempo: false,
+        chroma: false,
+    };
+
+    pub const LEVEL_1: Self = Self {
+        energy: true,
+        spectral: true,
+        boundaries: true,
+        onsets: false,
+        tempo: false,
+        chroma: false,
+    };
+
+    pub const LEVEL_2: Self = Self {
+        energy: true,
+        spectral: true,
+        boundaries: true,
+        onsets: true,
+        tempo: true,
+        chroma: true,
+    };
+}
+
+/// Compact per-frame feature storage (~80 bytes per frame).
+/// At 43 frames/sec, 1 minute of audio consumes ~206 KiB, well below the 1024 KiB budget.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[repr(C)]
+pub struct FeatureFrame {
+    pub timestamp_secs: f32,
+    pub frame_index: u32,
+    pub rms: f32,
+    pub peak: f32,
+    pub loudness_db: f32,
+    pub bass_ratio: f32,
+    pub spectral_flux: f32,
+    pub spectral_centroid: f32,
+    pub spectral_flatness: f32,
+    pub chroma: ChromaVector,
+}
+
+impl FeatureFrame {
+    pub fn from_components(
+        timestamp_secs: f32,
+        frame_index: usize,
+        energy: &EnergyFrame,
+        spectral: &SpectralFeatures,
+        chroma: &ChromaVector,
+    ) -> Self {
+        Self {
+            timestamp_secs,
+            frame_index: frame_index as u32,
+            rms: energy.rms,
+            peak: energy.peak,
+            loudness_db: energy.loudness_db,
+            bass_ratio: energy.bass_ratio,
+            spectral_flux: spectral.spectral_flux,
+            spectral_centroid: spectral.spectral_centroid,
+            spectral_flatness: spectral.spectral_flatness,
+            chroma: *chroma,
+        }
+    }
+}
+
+/// Timestamped feature timeline for an analyzed track or window.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FeatureTimeline {
+    sample_rate: u32,
+    hop_size: usize,
+    hop_duration_secs: f32,
+    duration_secs: f32,
+    frames: Vec<FeatureFrame>,
+    transients: Vec<Transient>,
+    boundaries: Option<EnergyBoundaries>,
+    tempo: Option<TempoEstimation>,
+    summary_chroma: Option<ChromaVector>,
+    availability: FeatureAvailability,
+}
+
+impl FeatureTimeline {
+    pub fn new(sample_rate: u32, hop_size: usize) -> Self {
+        let hop_duration_secs = if sample_rate > 0 {
+            hop_size as f32 / sample_rate as f32
+        } else {
+            0.02
+        };
+
+        Self {
+            sample_rate,
+            hop_size,
+            hop_duration_secs,
+            duration_secs: 0.0,
+            frames: Vec::with_capacity(2048),
+            transients: Vec::with_capacity(256),
+            boundaries: None,
+            tempo: None,
+            summary_chroma: None,
+            availability: FeatureAvailability::NONE,
+        }
+    }
+
+    pub fn sample_rate(&self) -> u32 {
+        self.sample_rate
+    }
+
+    pub fn hop_size(&self) -> usize {
+        self.hop_size
+    }
+
+    pub fn hop_duration_secs(&self) -> f32 {
+        self.hop_duration_secs
+    }
+
+    pub fn duration_secs(&self) -> f32 {
+        self.duration_secs
+    }
+
+    pub fn frames(&self) -> &[FeatureFrame] {
+        &self.frames
+    }
+
+    pub fn transients(&self) -> &[Transient] {
+        &self.transients
+    }
+
+    pub fn boundaries(&self) -> Option<&EnergyBoundaries> {
+        self.boundaries.as_ref()
+    }
+
+    pub fn tempo(&self) -> Option<&TempoEstimation> {
+        self.tempo.as_ref()
+    }
+
+    pub fn summary_chroma(&self) -> Option<&ChromaVector> {
+        self.summary_chroma.as_ref()
+    }
+
+    pub fn availability(&self) -> FeatureAvailability {
+        self.availability
+    }
+
+    pub fn set_frames(&mut self, frames: Vec<FeatureFrame>, duration_secs: f32) {
+        self.duration_secs = duration_secs;
+        self.frames = frames;
+    }
+
+    pub fn set_boundaries(&mut self, boundaries: EnergyBoundaries) {
+        self.boundaries = Some(boundaries);
+        self.availability.boundaries = true;
+    }
+
+    pub fn set_transients(&mut self, transients: Vec<Transient>) {
+        self.transients = transients;
+        self.availability.onsets = true;
+    }
+
+    pub fn set_tempo(&mut self, tempo: TempoEstimation) {
+        self.tempo = Some(tempo);
+        self.availability.tempo = true;
+    }
+
+    pub fn set_summary_chroma(&mut self, chroma: ChromaVector) {
+        self.summary_chroma = Some(chroma);
+        self.availability.chroma = true;
+    }
+
+    pub fn set_availability(&mut self, availability: FeatureAvailability) {
+        self.availability = availability;
+    }
+
+    /// Exact memory footprint in bytes.
+    pub fn memory_footprint_bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+            + self.frames.capacity() * std::mem::size_of::<FeatureFrame>()
+            + self.transients.capacity() * std::mem::size_of::<Transient>()
+    }
+
+    /// Memory footprint per minute of audio in bytes.
+    pub fn memory_per_minute_bytes(&self) -> usize {
+        if self.duration_secs > 0.0 {
+            let mins = self.duration_secs / 60.0;
+            (self.memory_footprint_bytes() as f32 / mins) as usize
+        } else {
+            0
+        }
+    }
+
+    /// Lookup nearest feature frame for a given timestamp in seconds.
+    pub fn frame_at_time(&self, time_secs: f32) -> Option<&FeatureFrame> {
+        if self.frames.is_empty() || time_secs < 0.0 {
+            return None;
+        }
+
+        let idx = (time_secs / self.hop_duration_secs).round() as usize;
+        let clamped = idx.min(self.frames.len() - 1);
+        self.frames.get(clamped)
+    }
+
+    /// Lookup slice of frames within [start_secs, end_secs].
+    pub fn frame_slice(&self, start_secs: f32, end_secs: f32) -> &[FeatureFrame] {
+        if self.frames.is_empty() || start_secs >= end_secs {
+            return &[];
+        }
+
+        let start_idx = ((start_secs / self.hop_duration_secs).floor() as usize).min(self.frames.len());
+        let end_idx = ((end_secs / self.hop_duration_secs).ceil() as usize).min(self.frames.len());
+
+        if start_idx < end_idx {
+            &self.frames[start_idx..end_idx]
+        } else {
+            &[]
+        }
+    }
+}
