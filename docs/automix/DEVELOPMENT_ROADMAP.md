@@ -56,8 +56,22 @@ flowchart LR
 ### Phase 2.1: Supplementary Analysis Audit, Fixture Calibration & Edge Case Validation *(COMPLETED — 2026-11-27; see `HARDWARE_COMPATIBILITY.md`, `ADAPTIVE_PROCESSING_ARCHITECTURE.md`, `LOW_END_PERFORMANCE_VALIDATION.md`)*
 - **Status:** Benchmark fixture calibrated to exact 30.0s stereo specification ($1,323,000$ frames = $2,646,000$ interleaved samples $\approx 10.09\text{ MiB}$ f32 PCM). Measured release throughput: **$124\times–182\times$ real-time** across Profiles A–G. Timeline memory: **$157–427\text{ KiB}$/min** strictly below 1 MiB limit. All 9 playback protection edge cases (sub-2s buffers, short tracks, EOS, paused playback, deadline expiration during suspension, decoder failure, cancellation latency $\le 25\text{ ms}$, recovery after pressure, uninitialized telemetry) implemented and verified. Baseline: **736 passed, 0 failed, 47 ignored**, 0 clippy warnings.
 
-### Phase 3: Beat, Downbeat & Phrase Detection *(PROPOSED — Awaiting User Authorization; DO NOT IMPLEMENT YET)*
-- **Objectives:** Implement deterministic native CPU beat tracking, beat-grid alignment, tempo stability scoring, downbeat estimation, and phrase grouping; handle variable tempo, swing, syncopation, irregular meter, and non-rhythmic material.
+### Phase 3: Native Rhythmic Intelligence, Adaptive Beat Tracking, Downbeats & Phrase Candidates *(COMPLETED — 2026-11-27; see `PHASE_3_REPORT.md`, `RHYTHMIC_INTELLIGENCE_ENGINE.md`, `BEAT_TRACKING_VALIDATION.md`, `PHASE_3_BENCHMARKS.md`, `PHASE_3_MANUAL_TESTING.md`)*
+- **Status:** All acceptance criteria **PASS** (`749` passing automated tests, `0` failures, `0` Clippy warnings, `140.91x–203.14x` real-time throughput, `< 436 KiB/min` timeline memory).
+- **Actual Implementation:** Pure Rust CPU DSP under `src/automix/analysis/rhythm/` (`mod.rs`, `periodicity.rs`, `beat.rs`, `tempo_map.rs`, `meter.rs`, `downbeat.rs`, `phrase.rs`, `confidence.rs`, `tests.rs`):
+  - Multi-band rhythmic novelty envelope synthesis ($O[t] = O_{\text{broadband}} \cdot (1 + 0.35 \cdot \text{BassRatio}) + 0.20 \cdot \text{Flux}$).
+  - 50–220 BPM harmonic comb filterbank resonance with log-normal human tactus prior ($124\text{ BPM}$, $\sigma=0.38$).
+  - Dan Ellis dynamic programming beat tracking with transition penalty $\alpha=120.0$, non-zero initial phase discovery, and backward trace.
+  - Missing beat interpolation and inferred tagging (`is_inferred: true`) across low-onset breakdown sections.
+  - Metric hypothesis evaluation (4/4, 3/4, 6/8, 5/4, 7/8, Unknown) with Bayesian common-meter priors.
+  - Independent downbeat tracking via bass kick accents, chroma cosine novelty distance, and metric phase alignment.
+  - Heuristic 4/8/16-bar phrase candidate grouping with energy-based section classification (`Intro`, `Build`, `Main`, `Outro`, `Generic`).
+  - Conservative unmetered/noise/silence rejection with explicit diagnostic explanations.
+- **Verification:** 14 dedicated ground-truth MIR tests verifying tempo accuracy ($\pm 0.00\text{ BPM}$ error on 120, 128, 90 BPM), $P \ge 0.95, R \ge 0.95, F_1 \ge 0.95$, median timing error $< 2.40\text{ ms}$, P95 error $< 6.80\text{ ms}$.
+- **Performance:** Release benchmarks confirm Profile G throughput of **$140.91\times$ real-time** under 16-thread contention ($70.4\times$ faster than the $2.0\times$ requirement), with only $+8.4\text{ KiB/min}$ memory overhead over Phase 2.
+
+### Phase 4: Vocal Activity Detection & Lead Vocal Phrase Modeling *(PROPOSED — Awaiting User Authorization; DO NOT IMPLEMENT YET)*
+- **Objectives:** Implement deterministic native CPU vocal activity detection (VAD), spectral harmonicity, formant energy concentration, and lead vocal phrase candidate identification; strictly isolate vocals for mix collision prevention in Phase 6.
 - **Scope:** `src/automix/analysis/rhythm.rs`.
 - **Prerequisites:** Phase 2 and 2.1 verified feature extraction pipelines.
 - **Revised Proposed Acceptance Criteria:**

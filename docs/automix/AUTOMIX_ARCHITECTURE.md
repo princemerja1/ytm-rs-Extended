@@ -1,8 +1,8 @@
 # Future AutoMix Architecture Proposal (`AUTOMIX_ARCHITECTURE.md`)
 
-> **Classification:** **Mixed — Verified Phase 1 Implementation & Proposed Phase 2–15 Design.**  
-> - **Implemented in Phase 1 (Verified, behind `YTM_AUTOMIX_DEV`, disabled by default):** Subsystems **#1 (Adapter)**, **#2 (Dual-Deck Mixer)**, **#3 (Shared Audio Clock)**, **#18 (Transition State Machine)**, and **#19 (Diagnostics)** under `src/automix/{mod,buffer,clock,deck,decoder,mixer,transition,controller,diagnostics,tests}.rs` (see `DUAL_DECK_ENGINE.md`).  
-> - **Proposed for Phases 2–15:** Subsystems #4–#17 and #20 (no placeholder files created).
+> **Classification:** **Mixed — Verified Phase 1–3 Implementation & Proposed Phase 4–15 Design.**  
+> - **Implemented in Phases 1–3 (Verified, behind `YTM_AUTOMIX_DEV`, disabled by default):** Subsystems **#1 (Adapter)**, **#2 (Dual-Deck Mixer)**, **#3 (Shared Audio Clock)**, **#4 (Energy, Loudness & Silence)**, **#6 (Tempo, Multi-Band Novelty & Adaptive Beat-Grid)**, **#8 (Structure & Phrase Candidates)**, **#18 (Transition State Machine)**, and **#19 (Diagnostics)** under `src/automix/` (see `DUAL_DECK_ENGINE.md`, `HARDWARE_COMPATIBILITY.md`, `RHYTHMIC_INTELLIGENCE_ENGINE.md`).  
+> - **Proposed for Phases 4–15:** Subsystems #5, #7, #9–#17, and #20.
 
 ---
 

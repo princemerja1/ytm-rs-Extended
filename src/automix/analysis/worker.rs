@@ -15,6 +15,7 @@ use crate::automix::analysis::chroma::ChromaExtractor;
 use crate::automix::analysis::energy::EnergyTracker;
 use crate::automix::analysis::onset::{OnsetDetector, OnsetDetectorConfig};
 use crate::automix::analysis::preprocess::AudioPreprocessor;
+use crate::automix::analysis::rhythm::RhythmAnalyzer;
 use crate::automix::analysis::stft::{StftConfig, StftProcessor};
 use crate::automix::analysis::tempo::TempoEstimator;
 use crate::automix::analysis::timeline::{FeatureAvailability, FeatureFrame, FeatureTimeline};
@@ -222,7 +223,7 @@ impl AnalysisWorker {
             return;
         }
 
-        // Level 2: Onsets, Preliminary Tempo, Summary Chroma
+        // Level 2: Onsets, Preliminary Tempo, Summary Chroma, and Native Rhythmic Intelligence
         let transients = onset_detector.detect_peaks().to_vec();
         let tempo_estimator = TempoEstimator::default();
         let tempo = tempo_estimator.estimate(onset_detector.envelope(), stft_config.hop_duration_secs());
@@ -231,6 +232,12 @@ impl AnalysisWorker {
         timeline.set_transients(transients);
         timeline.set_tempo(tempo);
         timeline.set_summary_chroma(summary_chroma);
+
+        // Phase 3: Native Rhythmic Intelligence (Dynamic Programming Beat Tracking, Meter, Downbeats, Phrases)
+        let rhythm_analyzer = RhythmAnalyzer::default();
+        let rhythm = rhythm_analyzer.analyze(&timeline, onset_detector.envelope());
+        timeline.set_rhythm(rhythm);
+
         timeline.set_availability(FeatureAvailability::LEVEL_2);
 
         let _ = tx_progress.send(AnalysisProgress {

@@ -91,6 +91,18 @@ Because the development workstation (Intel Core i9-14900HX, 24C/32T) is substant
    - Artificially drain playback ring buffers towards empty ($< 0.5\text{ s}$ headroom) to assert that analysis automatically throttles or yields.
    - Verify that stabilizing hysteresis prevents rapid start-stop oscillation.
 
+### 2.4 Phase 3: Rhythmic Intelligence & MIR Ground-Truth Testing
+1. **Beat Tracking Accuracy (MIREX Methodology):**
+   - Assert $F_1 \ge 0.95$ on synthetic ground-truth fixtures (120 BPM, 128 BPM, 90 BPM).
+   - Assert median timing error $\le 15.0\text{ ms}$ and 95th percentile error $\le 35.0\text{ ms}$ under strict $\pm 50\text{ ms}$ matching tolerance.
+2. **Metric & Downbeat Validation:**
+   - Assert exact meter discrimination between 4/4 and non-4/4 (e.g. 3/4 waltz).
+   - Verify downbeat phase tracking with exact bar intervals and zero cumulative phase drift.
+3. **Missing Beat Interpolation & Breakdown Robustness:**
+   - Drop consecutive beats in synthetic tracks and verify that missing beats are interpolated with `is_inferred: true` and lowered confidence.
+4. **Conservative Rejection:**
+   - Assert `is_rhythmic == false` with explicit diagnostic rejection reasons for pure digital silence and unmodulated flat noise.
+
 ---
 
 ## 3. Security, Privacy & Auth Testing Rules

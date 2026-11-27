@@ -18,6 +18,7 @@ pub mod chroma;
 pub mod energy;
 pub mod onset;
 pub mod preprocess;
+pub mod rhythm;
 pub mod stft;
 pub mod tempo;
 pub mod timeline;
@@ -33,6 +34,10 @@ pub use chroma::{ChromaExtractor, ChromaVector, CHROMA_PITCH_NAMES};
 pub use energy::{EnergyBoundaries, EnergyFrame, EnergyTracker};
 pub use onset::{OnsetDetector, OnsetDetectorConfig, Transient};
 pub use preprocess::AudioPreprocessor;
+pub use rhythm::{
+    BeatEvent, DownbeatEvent, Meter, MeterKind, PhraseCandidate, PhraseKind, RhythmAnalysis,
+    RhythmAnalyzer, RhythmConfidence, TempoMap, TempoSegment,
+};
 pub use stft::{SpectralFeatures, StftConfig, StftProcessor, WindowKind};
 pub use tempo::{BpmCandidate, TempoEstimation, TempoEstimator};
 pub use timeline::{FeatureAvailability, FeatureFrame, FeatureTimeline};

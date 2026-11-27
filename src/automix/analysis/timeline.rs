@@ -6,6 +6,7 @@
 use crate::automix::analysis::chroma::ChromaVector;
 use crate::automix::analysis::energy::{EnergyBoundaries, EnergyFrame};
 use crate::automix::analysis::onset::Transient;
+use crate::automix::analysis::rhythm::RhythmAnalysis;
 use crate::automix::analysis::stft::SpectralFeatures;
 use crate::automix::analysis::tempo::TempoEstimation;
 
@@ -19,6 +20,7 @@ pub struct FeatureAvailability {
     pub onsets: bool,
     pub tempo: bool,
     pub chroma: bool,
+    pub rhythm: bool,
 }
 
 impl FeatureAvailability {
@@ -29,6 +31,7 @@ impl FeatureAvailability {
         onsets: false,
         tempo: false,
         chroma: false,
+        rhythm: false,
     };
 
     pub const LEVEL_1: Self = Self {
@@ -38,6 +41,7 @@ impl FeatureAvailability {
         onsets: false,
         tempo: false,
         chroma: false,
+        rhythm: false,
     };
 
     pub const LEVEL_2: Self = Self {
@@ -47,6 +51,7 @@ impl FeatureAvailability {
         onsets: true,
         tempo: true,
         chroma: true,
+        rhythm: true,
     };
 }
 
@@ -102,6 +107,7 @@ pub struct FeatureTimeline {
     boundaries: Option<EnergyBoundaries>,
     tempo: Option<TempoEstimation>,
     summary_chroma: Option<ChromaVector>,
+    rhythm: Option<RhythmAnalysis>,
     availability: FeatureAvailability,
 }
 
@@ -123,6 +129,7 @@ impl FeatureTimeline {
             boundaries: None,
             tempo: None,
             summary_chroma: None,
+            rhythm: None,
             availability: FeatureAvailability::NONE,
         }
     }
@@ -163,6 +170,10 @@ impl FeatureTimeline {
         self.summary_chroma.as_ref()
     }
 
+    pub fn rhythm(&self) -> Option<&RhythmAnalysis> {
+        self.rhythm.as_ref()
+    }
+
     pub fn availability(&self) -> FeatureAvailability {
         self.availability
     }
@@ -192,15 +203,31 @@ impl FeatureTimeline {
         self.availability.chroma = true;
     }
 
+    pub fn set_rhythm(&mut self, rhythm: RhythmAnalysis) {
+        self.rhythm = Some(rhythm);
+        self.availability.rhythm = true;
+    }
+
     pub fn set_availability(&mut self, availability: FeatureAvailability) {
         self.availability = availability;
     }
 
     /// Exact memory footprint in bytes.
     pub fn memory_footprint_bytes(&self) -> usize {
-        std::mem::size_of::<Self>()
+        let base = std::mem::size_of::<Self>()
             + self.frames.capacity() * std::mem::size_of::<FeatureFrame>()
-            + self.transients.capacity() * std::mem::size_of::<Transient>()
+            + self.transients.capacity() * std::mem::size_of::<Transient>();
+
+        let rhythm_size = if let Some(ref r) = self.rhythm {
+            r.beats.capacity() * std::mem::size_of::<crate::automix::analysis::rhythm::BeatEvent>()
+                + r.downbeats.capacity() * std::mem::size_of::<crate::automix::analysis::rhythm::DownbeatEvent>()
+                + r.phrase_candidates.capacity() * std::mem::size_of::<crate::automix::analysis::rhythm::PhraseCandidate>()
+                + r.tempo_map.segments.capacity() * std::mem::size_of::<crate::automix::analysis::rhythm::TempoSegment>()
+        } else {
+            0
+        };
+
+        base + rhythm_size
     }
 
     /// Memory footprint per minute of audio in bytes.

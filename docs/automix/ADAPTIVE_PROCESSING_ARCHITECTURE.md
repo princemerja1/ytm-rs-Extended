@@ -33,7 +33,12 @@ The feature extraction pipeline operates in three distinct stages:
          ▼
 [Level 2: Rhythmic & Harmonic Characterization]
  ├── Onset Detection Function & Transient Peak Picking
- ├── Multi-Harmonic Autocorrelation & Comb Filterbank Tempo Estimation
+ ├── Multi-Band Novelty & 50-220 BPM Comb Filterbank Resonance (Tactus Prior @ 124 BPM)
+ ├── Dan Ellis Dynamic Programming Adaptive Beat Tracking & Missing Beat Interpolation
+ ├── Metric Hypothesis Testing (4/4, 3/4, 6/8, 5/4, 7/8, Unknown)
+ ├── Downbeat Phase Alignment (Bass Kick, Chroma Distance & Measure Boundaries)
+ ├── Heuristic 4/8/16-Bar Phrase Candidate Grouping
+ ├── Local & Segmented Tempo Mapping
  └── 12-Semitone Pitch Class Profile (Chroma) Extraction & Harmonic Summary
          │
          ▼
@@ -52,6 +57,7 @@ pub struct FeatureAvailability {
     pub onsets: bool,
     pub tempo: bool,
     pub chroma: bool,
+    pub rhythm: bool,
 }
 ```
 

@@ -58,6 +58,23 @@ The following metrics require live YouTube Music streaming playback (or manually
 | **Playback CPU Utilization** (normal playback, visualizer off vs on) | **PENDING / MANUAL VERIFICATION REQUIRED** | Requires interactive track playback in running app (no automated auth/streaming bypass performed) |
 | **Playback RAM Consumption** (during Opus/AAC streaming + prefetch) | **PENDING / MANUAL VERIFICATION REQUIRED** | Same as above; note from code audit: typical `< 40 MiB` track holds ~3–10 MB compressed in `Shared` + 320 KiB prefetch |
 | **Existing Crossfade Performance** (CPU/RAM/dropouts during 5 s overlap) | **PENDING / MANUAL VERIFICATION REQUIRED** | Requires two consecutive tracks playing live with Settings › Playback › Crossfade enabled |
+
+---
+
+## 4. Phase 3 Feature Extraction & Rhythmic Analysis Performance (Profiles A – H)
+
+Measured with complete Level 2 feature extraction and Phase 3 native rhythmic intelligence active across the standardized 30.0-second stereo 44.1 kHz benchmark fixture ($1,323,000$ frames, $2,646,000$ scalar `f32` samples):
+
+| Profile | Target Capability Tier | Background Worker Contention | Wall-Clock Time | Analysis Throughput | Retained Timeline Memory |
+| :--- | :--- | :---: | :---: | :---: | :---: |
+| **Profile A** | Category C Workstation ($22.05\text{ kHz}$, hop 256) | 0 threads | $161.92\text{ ms}$ | **$185.27\times$ RT** | $435.91\text{ KiB/min}$ |
+| **Profile B** | Category B Portable ($22.05\text{ kHz}$, hop 512) | 0 threads | $152.04\text{ ms}$ | **$197.32\times$ RT** | $224.37\text{ KiB/min}$ |
+| **Profile C** | Category B Simulated 4-Core ($22.05\text{ kHz}$, hop 512) | 4 threads | $166.50\text{ ms}$ | **$180.18\times$ RT** | $224.37\text{ KiB/min}$ |
+| **Profile D** | Category A Simulated 2-Core ($16.00\text{ kHz}$, hop 512) | 2 threads | $153.67\text{ ms}$ | **$195.22\times$ RT** | $165.46\text{ KiB/min}$ |
+| **Profile E** | Category A Restricted Memory ($16.00\text{ kHz}$, 16 MiB max) | 0 threads | $147.68\text{ ms}$ | **$203.14\times$ RT** | $165.46\text{ KiB/min}$ |
+| **Profile F** | Category B Moderate Contention ($22.05\text{ kHz}$, hop 512) | 8 threads | $194.27\text{ ms}$ | **$154.42\times$ RT** | $224.37\text{ KiB/min}$ |
+| **Profile G** | Category A Heavy Contention ($16.00\text{ kHz}$, hop 512) | 16 threads | $212.90\text{ ms}$ | **$140.91\times$ RT** | $165.46\text{ KiB/min}$ |
+| **Profile H** | AutoMix Disabled Baseline | 0 threads | $0.00\text{ ms}$ | **N/A ($0.00\times$)** | $0.00\text{ KiB}$ |
 | **Audio Buffer Behavior / Underrun Rate** | **UNAVAILABLE (No upstream underrun counter)** | Upstream `audio.rs` logs errors/device-loss but does not expose callback duration or underrun counters; instrumentation will be added in Phase 1 (`src/automix/diagnostics.rs`) |
 | **Network Activity (Playback)** | **PENDING / MANUAL VERIFICATION REQUIRED** | Requires live streaming session |
 | **UI Responsiveness (Frame Time P95/P99)** | **UNAVAILABLE (No upstream frame-time telemetry)** | Visual smoothness verified during startup/Home load; numeric frame-time histograms require Phase 1+ instrumentation |

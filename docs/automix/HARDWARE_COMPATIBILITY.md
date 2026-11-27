@@ -22,8 +22,8 @@ The system defines three capability tiers to guide adaptive processing and resou
 | **Target Prefetch Window** | 15–30 seconds | 30–45 seconds | 45–60 seconds |
 | **RAM Budget Ceiling** | 16 MiB | 32 MiB | 64 MiB |
 | **Throughput Target** | $\ge 3\times–5\times$ real-time | $\ge 10\times$ real-time | $\ge 20\times$ real-time |
-| **Measured Release Throughput** | **$124\times–180\times$ real-time** | **$141\times–181\times$ real-time** | **$169\times$ real-time** |
-| **Retained Timeline Memory** | **$157.02\text{ KiB}$/min** | **$215.18\text{ KiB}$/min** | **$427.48\text{ KiB}$/min** |
+| **Measured Release Throughput (Phase 3)** | **$140.91\times–203.14\times$ real-time** | **$154.42\times–197.32\times$ real-time** | **$185.27\times$ real-time** |
+| **Retained Timeline Memory (Phase 3)** | **$165.46\text{ KiB}$/min** | **$224.37\text{ KiB}$/min** | **$435.91\text{ KiB}$/min** |
 
 ---
 
@@ -55,7 +55,7 @@ A strict distinction is maintained between algorithmic portability and verified 
 
 ### 3.4 Bounded Linear Memory Storage (< 1 MiB per Minute)
 - Feature timelines use a compact contiguous struct layout (`FeatureFrame`, ~80 bytes).
-- At 43 frames per second, 1 minute of audio consumes **~215 KiB** under Category B and **~157 KiB** under Category A.
+- At 43 frames per second, 1 minute of audio consumes **~224 KiB** under Category B and **~165 KiB** under Category A.
 - Memory consumption is strictly bounded: `AutoMixController` maintains at most two active track timelines, freeing retired timelines upon deck rotation or cancellation.
 
 ---
