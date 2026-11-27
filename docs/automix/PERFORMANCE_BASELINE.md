@@ -1,0 +1,105 @@
+# Baseline Performance Report (`PERFORMANCE_BASELINE.md`)
+
+> **Classification:** Section 2 reports **Verified Measurements** collected from `target\release\ytm-rs.exe` on 2026-11-26. Section 3 explicitly marks metrics that require **Manual / Live-Streaming Verification** and provides the exact repeatable procedure to measure them. **No fabricated or extrapolated numbers appear in this document.**
+
+---
+
+## 1. Measurement Environment & Conditions
+
+- **Binary Tested:** `target\release\ytm-rs.exe` — built from unmodified upstream `14d62b7` with `opt-level=3`, `strip=true`, `CARGO_PROFILE_RELEASE_LTO=off`, `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16` (`rustc 1.97.0`, LLVM `22.1.6`, MSVC `14.44.35207`).
+- **Release Binary Size:** `49,392,640 bytes` (**47.10 MiB**). *(Debug binary size: `74,113,536 bytes` / **70.68 MiB**.)*
+- **Hardware:** ASUS ROG Strix G16 (`G614JIR`), Intel Core i9-14900HX (24C/32T), 16 GiB DDR5-5600, NVIDIA GeForce RTX 4070 Laptop GPU (8,188 MiB, driver `621.14`), Windows 11 x64 Build `26300`, AC Power (100% battery).
+- **Renderer Active (verified in `ytm-rs.log`):** OpenGL (`NVIDIA GeForce RTX 4070 Laptop GPU/PCIe/SSE2`, `3.3.0 NVIDIA 621.14`).
+- **Isolation:** Fresh temporary `YTM_DATA_DIR` (unauthenticated anonymous session, `YTM_MUTE=1`, `YTM_MEM=10`). Home feed loaded over network during initial 10 s warmup.
+- **CPU Normalization Convention:**
+  - **System-normalized App CPU %** = `(delta TotalProcessorTime / (delta WallTime * 32 logical cores)) * 100` (matches Windows Task Manager scale).
+  - **Single-core Equivalent %** = `(delta TotalProcessorTime / delta WallTime) * 100`.
+
+---
+
+## 2. Measured Baseline Results (Verified)
+
+### Run A: True-Idle Steady-State Benchmark (No `YTM_SCRIPT` ticker; 10 s warmup + 15.22 s @ 1 Hz sampling)
+
+| Metric | Application-Specific (Average) | Application-Specific (Peak) | Total System Context | Notes / Measurement Method |
+|---|---|---|---|---|
+| **Warm Window-Ready Startup Time** | `58.9 ms` | — | — | Process start -> `MainWindowHandle != 0` (Run 2 warm OS disk cache) |
+| **Cold Window-Ready Startup Time** (Run B) | `670.7 ms` | — | — | First launch after build -> `MainWindowHandle != 0` |
+| **Idle CPU Utilization (Task Manager %)** | **`0.003%`** | **`0.048%`** | `13.0%` | `Process.TotalProcessorTime` over 15.22 s; `App::logic` schedules zero idle repaints |
+| **Idle CPU Utilization (1-core equiv.)** | **`0.103%`** | — | — | Confirms negligible background polling when idle |
+| **Idle RAM — Working Set** | **`140.15 MB`** | **`140.75 MB`** | 16,000 MB total | Includes OpenGL driver + egui font atlas (`16384x32`) + 11 GPU textures (`4.2 MB`) |
+| **Idle RAM — Private Bytes** | **`128.52 MB`** | **`129.44 MB`** | — | `Process.PrivateMemorySize64` |
+| **Idle GPU Utilization** | **`0.00%`** | — | `13%` (`nvidia-smi`, `9.11 W`) | `\GPU Engine(pid_*)\Utilization Percentage` |
+| **Idle GPU Local VRAM** | **`38.97 MB`** | — | `944 MiB` (`nvidia-smi` total) | `\GPU Process Memory(pid_*)\Local Usage` |
+| **Idle Thread Count** | **`31.2`** (min `31`) | **`34`** | — | `Process.Threads.Count` (includes OS/OpenGL/Tokio/audio/notify/deeplink threads) |
+| **Idle Disk Activity (15 s window)** | Read `0.00 KB/s`, Write `0.02 KB/s` | — | — | `Win32_Process` `ReadTransferCount` / `WriteTransferCount` (`0 KB` read, `0.28 KB` written in 15.22 s) |
+| **Audio Buffers (`YTM_MEM` log)** | `0` active buffers | — | — | Confirmed via `ytm-rs.log` (`0 audio buffers`) |
+
+### Run B: Active UI Repaint Benchmark (~33 fps via `YTM_SCRIPT` + Framebuffer Screenshot)
+*Condition:* `YTM_SCRIPT="24:q"` keeps egui repainting every 30 ms (~33 fps), approximating active UI repaint cost without active audio decoding.
+
+| Metric | Overall (0–24 s, 6 samples) | Steady-State (>= 10 s, 4 samples) |
+|---|---|---|
+| **App CPU % (Task Manager scale)** | avg `0.63%`, peak `2.48%` | avg `0.26%`, peak `0.32%` |
+| **App CPU % (1-core equiv.)** | avg `20.20%`, peak `79.48%` | avg `8.31%`, peak `10.21%` |
+| **App Working Set / Private Bytes** | avg `154.99` / `132.71 MB` | avg `156.61` / `134.15 MB` |
+| **App GPU Utilization / VRAM** | avg `2.57%` (peak `6.1%`) / `32.48 MB` | avg `3.22%` (peak `6.1%`) / `29.23 MB` (peak `38.97 MB`) |
+| **Thread Count** | min `32`, avg `36.0`, peak `40` | avg `35.5`, peak `40` |
+| **UI Framebuffer Capture** | **PASS** (`1,784,566 bytes` PNG verified visually) | Clean shutdown `ExitCode = 0` |
+
+---
+
+## 3. Unavailable / Pending Playback Metrics
+
+The following metrics require live YouTube Music streaming playback (or manually loaded local offline `.m4a` playback) and are **NOT FABRICATED** in Phase 0:
+
+| Metric | Status | Reason |
+|---|---|---|
+| **Playback CPU Utilization** (normal playback, visualizer off vs on) | **PENDING / MANUAL VERIFICATION REQUIRED** | Requires interactive track playback in running app (no automated auth/streaming bypass performed) |
+| **Playback RAM Consumption** (during Opus/AAC streaming + prefetch) | **PENDING / MANUAL VERIFICATION REQUIRED** | Same as above; note from code audit: typical `< 40 MiB` track holds ~3–10 MB compressed in `Shared` + 320 KiB prefetch |
+| **Existing Crossfade Performance** (CPU/RAM/dropouts during 5 s overlap) | **PENDING / MANUAL VERIFICATION REQUIRED** | Requires two consecutive tracks playing live with Settings › Playback › Crossfade enabled |
+| **Audio Buffer Behavior / Underrun Rate** | **UNAVAILABLE (No upstream underrun counter)** | Upstream `audio.rs` logs errors/device-loss but does not expose callback duration or underrun counters; instrumentation will be added in Phase 1 (`src/automix/diagnostics.rs`) |
+| **Network Activity (Playback)** | **PENDING / MANUAL VERIFICATION REQUIRED** | Requires live streaming session |
+| **UI Responsiveness (Frame Time P95/P99)** | **UNAVAILABLE (No upstream frame-time telemetry)** | Visual smoothness verified during startup/Home load; numeric frame-time histograms require Phase 1+ instrumentation |
+
+---
+
+## 4. Repeatable Procedure for Measuring Playback & Crossfade Baseline
+
+Run `target\release\ytm-rs.exe` normally (or with an isolated `YTM_DATA_DIR`), start playing a playlist (first with Crossfade off, then with Crossfade = 5 s), and execute this PowerShell sampler against the running `ytm-rs` process for 60 seconds:
+
+```powershell
+$proc = Get-Process -Name ytm-rs | Select-Object -First 1
+$cores = (Get-CimInstance Win32_Processor).NumberOfLogicalProcessors
+$sw = [Diagnostics.Stopwatch]::StartNew()
+$c0 = $proc.TotalProcessorTime.TotalSeconds; $t0 = $sw.Elapsed.TotalSeconds
+$ws = @(); $pm = @(); $th = @(); $cpu = @()
+$pc = $c0; $pt = $t0
+1..60 | ForEach-Object {
+    Start-Sleep -Seconds 1
+    $proc.Refresh()
+    $nt = $sw.Elapsed.TotalSeconds; $nc = $proc.TotalProcessorTime.TotalSeconds
+    $cpu += [math]::Round((($nc - $pc) / (($nt - $pt) * $cores)) * 100.0, 3)
+    $pc = $nc; $pt = $nt
+    $ws += [math]::Round($proc.WorkingSet64 / 1MB, 2)
+    $pm += [math]::Round($proc.PrivateMemorySize64 / 1MB, 2)
+    $th += $proc.Threads.Count
+}
+$proc.Refresh()
+$avgCpu = [math]::Round((($proc.TotalProcessorTime.TotalSeconds - $c0) / (($sw.Elapsed.TotalSeconds - $t0) * $cores)) * 100.0, 3)
+"Playback 60s: AppCpu avg=${avgCpu}% peak=$(($cpu|Measure-Object -Max).Maximum)% | WS avg=$([math]::Round(($ws|Measure-Object -Avg).Average,1))MB peak=$(($ws|Measure-Object -Max).Maximum)MB | Priv avg=$([math]::Round(($pm|Measure-Object -Avg).Average,1))MB | Threads avg=$([math]::Round(($th|Measure-Object -Avg).Average,1)) peak=$(($th|Measure-Object -Max).Maximum)"
+```
+
+---
+
+## 5. Comparison Anchor & Phase 1 Verified Delta
+
+*Full Phase 1 synthetic (configs 1, 3–7) and live Release GUI benchmarks are recorded in `docs/automix/PHASE_1_BENCHMARKS.md`.*
+
+| Resource | Phase 0 Idle Baseline | Phase 1 Disabled (Default) | Phase 1 Enabled (`YTM_AUTOMIX_DEV=4`, Idle) | Provisional Future AutoMix Budget |
+|---|---|---|---|---|
+| Release binary size | `47.10 MiB` (`49,392,640 B`) | `47.58 MiB` (`49,888,768 B`) | Same binary (`+484 KiB`) | — |
+| Steady-state CPU | `0.003%` idle (`0.26%` @ 33 fps UI) | **`0.000%`** idle | **`0.004%`** idle | <= `+1–2` pp during normal playback |
+| Steady-state RAM | `140.15 MB` WS / `128.52 MB` Priv | `139.80 MB` WS / `129.43 MB` Priv | `139.89 MB` WS / `130.02 MB` Priv (`+2.69 MB` PCM rings when 2 decks active) | `+30–80 MB` bounded |
+| GPU Utilization / VRAM | `0.00%` / `38.97 MB` | `0.00%` / `38.97 MB` | `0.00%` / `38.97 MB` (**0 GPU**) | `0%` GPU AI during gaming/rendering/battery |
+| RT Mixer Block Time (256 frames = `5.33 ms`) | Upstream `3.7 µs` median | Unchanged upstream path | Single-deck `1.1 µs`, Active overlap `4.2 µs` (`0.084%` RT budget), `0` allocs | Zero avoidable dropouts |

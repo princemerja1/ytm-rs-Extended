@@ -64,6 +64,20 @@ impl App {
                 AudioEvent::Ending { .. } => {}
                 AudioEvent::PrepareNext { generation } => self.stage_next(generation),
                 AudioEvent::GaplessAdvanced { generation } => self.on_gapless_advanced(generation),
+                AudioEvent::TransitionStarted { out_generation, in_generation } => {
+                    log::debug!("ui: dual-deck transition started {out_generation} -> {in_generation}");
+                }
+                AudioEvent::TransitionCommitted { generation } => self.on_gapless_advanced(generation),
+                AudioEvent::TransitionCompleted { generation } => {
+                    log::debug!("ui: dual-deck transition completed -> {generation}");
+                }
+                AudioEvent::TransitionCancelled { out_generation, in_generation } => {
+                    log::debug!("ui: dual-deck transition cancelled {out_generation} -> {in_generation}");
+                    if self.staged.as_ref().is_some_and(|s| s.generation == in_generation) {
+                        self.staged = None;
+                        self.audio.status.staged_gen.store(0, std::sync::atomic::Ordering::Release);
+                    }
+                }
                 AudioEvent::Interrupted { generation, at, failure } if generation == self.generation => self.recover(at, failure),
                 AudioEvent::Interrupted { .. } => {}
                 AudioEvent::Error(e) => self.toast(e),

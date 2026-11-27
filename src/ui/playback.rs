@@ -626,9 +626,10 @@ impl App {
         (!(self.hide_explicit && track.explicit)).then_some(track)
     }
 
-    /// Stage the next track's decoder ahead of the current song's end for gapless handoff.
+    /// Stage the next track's decoder ahead of the current song's end for gapless or experimental dual-deck handoff.
     pub(super) fn stage_next(&mut self, after: u64) {
-        if after != self.generation || !self.gapless || self.crossfade || self.jam.guest() || !self.audio.status.started(after) {
+        let dual_deck = crate::automix::DevConfig::is_enabled();
+        if after != self.generation || (!self.gapless && !dual_deck) || self.crossfade || self.jam.guest() || !self.audio.status.started(after) {
             return;
         }
         let repeat_one = self.repeats_one();
@@ -653,9 +654,10 @@ impl App {
     /// the audio engine won't play the wrong one.
     pub(super) fn sync_staged(&mut self) {
         let Some(staged) = &self.staged else { return };
+        let dual_deck = crate::automix::DevConfig::is_enabled();
         let repeat_one = self.repeats_one();
         let expected = self.gapless_next(repeat_one);
-        let matches = self.gapless
+        let matches = (self.gapless || dual_deck)
             && !self.crossfade
             && !self.jam.guest()
             && staged.after == self.generation

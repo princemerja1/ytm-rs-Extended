@@ -255,9 +255,86 @@ impl Shared {
         }
     }
 
+    /// Expand a head-only prefetch budget to cover approximately `target_secs` (e.g. 30-45 s)
+    /// of compressed audio for experimental dual-deck/AutoMix lookahead without downloading the
+    /// entire track unnecessarily. Respects HLS segment boundaries and `WINDOWED_FROM` / `AHEAD`.
+    /// Returns the resulting block limit.
+    pub fn set_prefetch_window_secs(&self, target_secs: u32) -> usize {
+        let mut inner = self.inner.lock().unwrap();
+        let total_blocks = inner.blocks.len();
+        if total_blocks == 0 || inner.cancelled || inner.readers > 0 {
+            return inner.limit;
+        }
+        let target = target_secs.clamp(10, 60) as f64;
+        let desired_blocks = if let Some(starts) = &self.segments {
+            // HLS: find enough segments to cover `target` seconds, capped below full track & AHEAD.
+            let count = starts.iter().take_while(|&&s| s < target).count().max(HEAD_BLOCKS);
+            count.min(AHEAD.saturating_sub(2))
+        } else if self.duration_ms > 0 && self.total > 0 {
+            // File stream: compute byte budget from metadata bitrate, adding 1 block margin for headers.
+            let bytes_per_sec = (self.total as f64) / (self.duration_ms as f64 / 1000.0);
+            let want_bytes = (bytes_per_sec * target).ceil() as u64;
+            // Avoid downloading the entire track on short tracks when a strict subset suffices.
+            let capped_bytes = want_bytes.min((self.total * 3) / 4).max(FIRST + BLOCK);
+            block_count(capped_bytes).max(HEAD_BLOCKS).min(AHEAD.saturating_sub(2))
+        } else {
+            // Unknown duration/size: bounded conservative default (~1.3 MiB = ~40 s at 256 kbps).
+            6
+        };
+        let new_limit = desired_blocks.min(total_blocks).max(inner.limit);
+        if new_limit > inner.limit {
+            inner.limit = new_limit;
+            self.changed.notify_waiters();
+        }
+        inner.limit
+    }
+
     /// Wait until the download stops, however it ends.
     pub async fn finished(&self) {
         let _ = self.done.subscribe().wait_for(|d| *d).await;
+    }
+
+    /// True once either the download has completed/stopped, OR (for long windowed tracks >40 MiB
+    /// where `done` stays false while playback runs, or slow networks) at least `AHEAD / 2` blocks
+    /// are buffered ahead of active readers so next-track prefetch can safely begin while still
+    /// yielding bandwidth whenever `filling()` needs priority.
+    pub fn ready_for_prefetch(&self) -> bool {
+        let inner = self.inner.lock().unwrap();
+        if inner.cancelled || inner.error.is_some() || *self.done.borrow() {
+            return true;
+        }
+        let total = inner.blocks.len();
+        if total == 0 {
+            return true;
+        }
+        if inner.blocks.iter().all(Option::is_some) {
+            return true;
+        }
+        let min_ahead = (AHEAD / 2).min(total);
+        let start = inner.want.min(total);
+        let end = (start + min_ahead).min(total);
+        (start..end).all(|i| inner.blocks[i].is_some())
+    }
+
+    /// Wait until `ready_for_prefetch()` becomes true (or download stops), with a bounded
+    /// safety timeout so slow networks never permanently starve next-track preparation.
+    pub async fn wait_ready_for_prefetch(&self, max_wait: Duration) {
+        let deadline = tokio::time::Instant::now() + max_wait;
+        loop {
+            if self.ready_for_prefetch() {
+                return;
+            }
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                return;
+            }
+            let mut done = self.done.subscribe();
+            let step = remaining.min(Duration::from_millis(200));
+            tokio::select! {
+                _ = done.wait_for(|d| *d) => return,
+                _ = tokio::time::sleep(step) => {}
+            }
+        }
     }
 
     /// Why the download stopped early, if it failed.
@@ -294,6 +371,24 @@ impl Shared {
         self.inner.lock().unwrap().cancelled = true;
         self.ready.notify_all();
         self.changed.notify_waiters();
+    }
+
+    #[cfg(test)]
+    pub fn test_is_windowed(&self) -> bool {
+        self.inner.lock().unwrap().windowed
+    }
+
+    #[cfg(test)]
+    pub fn test_is_cancelled(&self) -> bool {
+        self.inner.lock().unwrap().cancelled
+    }
+
+    #[cfg(test)]
+    pub fn test_put_block(&self, i: usize, data: &[u8]) {
+        let mut inner = self.inner.lock().unwrap();
+        if i < inner.blocks.len() {
+            inner.blocks[i] = Some(bytes::Bytes::copy_from_slice(data));
+        }
     }
 
     /// Interrupt all the workers, including requests and retries already in progress.
@@ -499,6 +594,7 @@ pub type Ahead = Arc<dyn Fn() -> Option<Arc<Shared>> + Send + Sync>;
 
 /// Download into `shared` with parallel range requests; returns when complete,
 /// failed, or every reader was dropped.
+#[allow(dead_code)]
 pub async fn download(http: reqwest::Client, media: Media, ua: String, shared: Arc<Shared>, refresh: Option<Refresh>) {
     download_behind(http, media, ua, shared, refresh, None).await;
 }

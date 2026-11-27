@@ -1,0 +1,221 @@
+# Development Roadmap (`DEVELOPMENT_ROADMAP.md`)
+
+> **Classification:** **Implementation Roadmap** (Phase 0 & Phase 1 **COMPLETED**; Phases 2–15 **Proposed**).  
+> **Gate Rule:** Phase 2 MUST NOT begin until Phase 1 is explicitly approved by the user.
+
+---
+
+## Roadmap Overview
+
+```mermaid
+flowchart LR
+    P0["P0: Setup & Audit"] --> P1["P1: Dual-Deck RT Audio"]
+    P1 --> P2["P2: Native MIR Features"]
+    P2 --> P3["P3: Beats, Downbeats & Phrases"]
+    P3 --> P4["P4: Vocals & Structure"]
+    P4 --> P5["P5: Harmony, Melody & Energy"]
+    P5 --> P6["P6: Candidate Gen & Scoring"]
+    P6 --> P7["P7: Pitch-Preserving Tempo Sync"]
+    P7 --> P8["P8: Dynamic EQ & Transition FX"]
+    P8 --> P9["P9: Context-Aware Vocal Mixing"]
+    P9 --> P10["P10: Selective AI Stems (Tier 3)"]
+    P10 --> P11["P11: Resource Mgr & Scheduler"]
+    P11 --> P12["P12: SQLite Cache & Perf Tuning"]
+    P12 --> P13["P13: Minimal UI Integration"]
+    P13 --> P14["P14: Listening & Genre QA"]
+    P14 --> P15["P15: Regression & Packaging"]
+```
+
+---
+
+## Phase-by-Phase Engineering Plan
+
+### Phase 0: Repository Setup, Environment Verification & Architecture Audit *(Current Phase)*
+- **Objectives:** Clone official upstream `ytm-rs`, verify toolchain & hardware, establish reproducible baseline builds/tests/benchmarks, audit full architecture & audio pipeline, assess dual-deck feasibility, evaluate technologies, and produce engineering documentation.
+- **Scope:** Read-only audit + `docs/automix/*` documentation; zero AutoMix code or dependency additions.
+- **Prerequisites:** Workspace access, Git, Rust toolchain, MSVC Build Tools.
+- **Acceptance Criteria:** All 16 criteria in Section 20 of the Phase 0 specification satisfied or explicitly documented with exact blockers/manual-verification status.
+- **Regression Tests:** Upstream `cargo test --locked` (692 passing) and `cargo clippy --locked --all-targets -- -D warnings`.
+- **Performance Validation:** Baseline startup, idle CPU/RAM/GPU/threads, and executable sizes documented in `PERFORMANCE_BASELINE.md`.
+- **Risks:** Release build Fat-LTO memory pressure on 16 GB RAM; rustup proxy shims missing from `~/.cargo/bin`.
+- **Rollback Strategy:** Pure documentation branch `feature/intelligent-automix`; upstream `main` untouched.
+
+### Phase 1: Real-Time Audio Infrastructure & Sample-Accurate Dual-Deck Playback *(COMPLETED — 2026-11-26; see `PHASE_1_REPORT.md`, `DUAL_DECK_ENGINE.md`, `PHASE_1_BENCHMARKS.md`)*
+- **Status:** All 19 technical acceptance criteria **PASS** (`705` tests passing, `0` failures, `0` clippy warnings, `0` RT heap allocations, `0`-frame scheduling error, `1.1–4.2 µs` median block latency in Release; live hardware/streaming listening QA marked `MANUAL VERIFICATION REQUIRED`).
+- **Actual Implementation:** `src/automix/{mod,buffer,clock,deck,decoder,mixer,transition,controller,diagnostics,tests}.rs` using `rtrb 0.4.1` (zero transitive deps) and a pure-Rust 16-zero Blackman windowed-sinc resampler (no `rubato` needed for Phase 1), gated behind `YTM_AUTOMIX_DEV` (disabled by default).
+
+### Phase 2: Native Musical Feature Extraction (Tier 1 DSP)
+- **Objectives:** Implement deterministic, pure-Rust Tier 1 audio feature extraction reusing upstream `realfft 3.5.1`: STFT, multi-band spectral flux, onset strength envelope, short-term LUFS/RMS loudness curve, spectral centroid/flatness/rolloff, and leading/trailing acoustic silence & fade-slope detection.
+- **Scope:** `src/automix/analysis/{mod,features,window}.rs` operating strictly on bounded outro/intro PCM windows (e.g., last 45–60 s of Deck A, first 30–45 s of Deck B) on background worker threads.
+- **Prerequisites:** Phase 1 decoded PCM window extraction from `stream::Shared`.
+- **Acceptance Criteria:**
+  - Feature extraction on a 45 s stereo window completes in < 80 ms on a single thread (Release).
+  - Accurate loudness/RMS within ±0.5 dB of reference synthetic test tones and sweeps.
+  - Exact silence/fade-out boundary detection on synthetic fade curves.
+- **Regression Tests:** Deterministic fixture tests with synthetic impulses, sine sweeps, noise bursts, and fades.
+- **Performance Validation:** Benchmark extraction wall time, peak temporary RAM (< 15 MB per window), and zero impact on audio thread.
+- **Risks:** Windowed long streams (`> 40 MiB`) evicting earlier blocks if tail read races with playback reader (mitigate by reading outro window only once within sliding window or via dedicated reader).
+- **Rollback Strategy:** Isolated analysis module; zero runtime activation until Phase 6 planner connects.
+
+### Phase 3: Beat, Downbeat & Phrase Detection
+- **Objectives:** Implement Tier 1 BPM estimation, beat-grid tracking, half/double-time disambiguation, tempo-stability scoring, downbeat phase estimation, and 4/8/16-bar phrase boundary alignment; optionally evaluate a Tier 2 lightweight beat/downbeat ONNX model for complex non-4/4 or live-drummer material.
+- **Scope:** `src/automix/analysis/rhythm.rs`.
+- **Prerequisites:** Phase 2 onset strength & multi-band spectral features.
+- **Acceptance Criteria:**
+  - >= 95% BPM accuracy (within ±0.5% or octave-consistent) and <= 15 ms median beat-phase error on synthetic click/drum grids and licensed/synthetic multi-tempo fixtures (60–180 BPM, variable swing, tempo drift).
+  - Correctly flags low-confidence / beatless / ambient / spoken-word tracks so planner avoids forced beat-matching.
+- **Regression Tests:** Synthetic click tracks, half-time/double-time traps, tempo-ramping tracks, and ambient/speech non-rhythmic fixtures.
+- **Performance Validation:** <= 120 ms per 45 s window in Release on single worker thread.
+- **Risks:** Octave errors (70 vs 140 BPM) and downbeat phase off by 1–2 beats; mitigated via joint tempo-prior + spectral-change novelty at bar boundaries.
+- **Rollback Strategy:** Confidence threshold falls back cleanly to non-beat-locked phrase/energy transitions.
+
+### Phase 4: Vocal Activity & Musical Structure Analysis
+- **Objectives:** Detect frame-level vocal activity probability, vocal phrase start/end intervals, and structural boundaries (intro, verse/chorus energy shifts, beat-only beds, outro, cold ending). Combine Tier 1 spectral/harmonic-percussive heuristics with Tier 2 lightweight local ONNX vocal activity detection (`ort` or `tract-onnx`, CPU EP).
+- **Scope:** `src/automix/analysis/{vocals,structure}.rs` + `src/automix/ai/runtime.rs` (lazy, bounded CPU inference).
+- **Prerequisites:** Phase 2–3 features; license-verified Tier 2 vocal model weights.
+- **Acceptance Criteria:**
+  - Clean separation of vocal-active vs instrumental-only regions on synthetic vocal-formant / licensed vocal+instrumental fixtures (target F1 >= 0.85 on held-out test set).
+  - Tier 2 CPU inference on a 30–45 s window completes in < 300 ms on 1–2 low-priority threads; automatic fallback to Tier 1 heuristic if model unavailable or resource-constrained.
+- **Regression Tests:** Instrumental-only, acapella, vocal-entry-at-bar-9, and spoken-word fixtures; missing-model graceful fallback test.
+- **Performance Validation:** Memory spike < 40 MB during inference, released when idle; zero audio dropouts.
+- **Risks:** Model weight licensing or ONNX runtime distribution bloat (mitigated by strict license gate and optional dynamic download).
+- **Rollback Strategy:** Disable Tier 2 flag -> pure Tier 1 spectral vocal-energy estimator.
+
+### Phase 5: Harmonic, Melodic & Energy Compatibility Analysis
+- **Objectives:** Compute 12-bin chromagrams, global musical key/mode (Camelot wheel), local chord/melodic compatibility matrices across candidate alignment offsets, and macro/micro energy trajectory matching.
+- **Scope:** `src/automix/analysis/harmony.rs`.
+- **Prerequisites:** Phase 2 STFT/CQT features and Phase 3 beat-synchronous framing.
+- **Acceptance Criteria:**
+  - Correctly identifies major/minor keys on synthetic chord progressions and scores compatible Camelot pairs (same key, ±1, relative major/minor) significantly higher than semitone/tritone clashes.
+  - Local overlap chroma/dissonance score detects mid-window key changes or clashing melodies even when global keys appear compatible.
+- **Regression Tests:** Synthetic triad/seventh chord progressions, modulation tests, key-clash rejection tests.
+- **Performance Validation:** <= 50 ms per 45 s window (beat-synchronous chroma).
+- **Risks:** Tuning drift (non-A440 recordings) skewing chroma bins; mitigate with automatic tuning-offset estimation.
+- **Rollback Strategy:** Harmonic score weight degrades gracefully to neutral when key confidence is low.
+
+### Phase 6: Intelligent Transition Candidate Generation & Scoring
+- **Objectives:** Implement the transition planner that synthesizes all musical features (beats, phrases, vocals, harmony, energy, endings, SponsorBlock bounds) to generate candidate transition plans across styles (`BeatMatchBlend`, `BassSwapBlend`, `VocalBridge`, `EchoOut`, `FilterSweep`, `PhraseFade`, `GaplessCut`) and select the highest-scoring plan with explainable score breakdown.
+- **Scope:** `src/automix/planner/{mod,candidates,scorer,plan}.rs`.
+- **Prerequisites:** Phases 2–5 feature schemas and Phase 1 `DualDeckMixer` plan execution interface.
+- **Acceptance Criteria:**
+  - Produces variable, music-dependent transition durations (0.5 s to 20+ s) and distinct styles across synthetic scenario pairs (matched dance beats, incompatible tempos, vocal-heavy outro -> vocal-heavy intro, cold ending, podcast/speech).
+  - Never clips meaningful vocals unnecessarily; respects SponsorBlock non-music boundaries.
+  - Planning completes in < 20 ms per track pair.
+- **Regression Tests:** Golden-file scenario suite verifying chosen transition style, overlap bounds, and vocal-clash avoidance across 20+ canonical musical edge cases.
+- **Performance Validation:** < 20 ms CPU, < 2 MB RAM per plan.
+- **Risks:** Over-fitting heuristic weights to a narrow genre; mitigate by separating hard musical constraints from tunable normalized sub-scores logged in diagnostics.
+- **Rollback Strategy:** Deterministic fallback to `PhraseFade` / `GaplessCut` on any planner anomaly.
+
+### Phase 7: Adaptive Pitch-Preserving Tempo Synchronization
+- **Objectives:** Integrate independent per-deck pitch-preserving time stretching (benchmarking Signalsmith Stretch vs SoundTouch vs upstream WSOLA), supporting smooth BPM ramp envelopes (e.g., Track A gently ramps halfway toward Track B, Track B enters at matched BPM and ramps smoothly to native BPM) within musically safe stretch caps (e.g., ±6–8%, tighter for vocals/acoustic).
+- **Scope:** `src/automix/dsp/stretch.rs` wired per-deck into `DualDeckMixer`.
+- **Prerequisites:** Phase 1 dual-deck mixer + Phase 6 tempo-ramp curve in `TransitionPlan`.
+- **Acceptance Criteria:**
+  - Zero-cost bit-exact passthrough when `ratio == 1.0`.
+  - Measurable pitch stability (±5 cents) and minimal transient smear on drum+vocal test signals over ±6% stretch.
+  - Sample-accurate beat phase stays locked within <= 5 ms across an entire 16-bar beat-matched overlap.
+  - Clean composition with upstream user `speed` slider (`effective_speed = user_speed * deck_automix_ratio`).
+- **Regression Tests:** Pitch-preservation sine/chord tests, impulse transient alignment tests, dynamic ratio-ramp click-freedom tests.
+- **Performance Validation:** <= 1.5 pp CPU increase during active dual-deck stretch in Release; zero allocations in audio callback.
+- **Risks:** C++ FFI build complexity across Windows MSVC/Linux/macOS (mitigate with clean `cc` build script and pure-Rust WSOLA fallback).
+- **Rollback Strategy:** Compile/runtime fallback to upstream `tempo::Tempo` or disabling tempo-sync styles.
+
+### Phase 8: Dynamic EQ, Gain Automation & Transition Effects
+- **Objectives:** Implement real-time-safe per-deck 3-band Linkwitz-Riley / biquad dynamic EQ (phase-coherent bass swapping, midrange vocal pocket), resonant HPF/LPF filter sweeps, smooth gain envelopes (equal-power, S-curve), and a shared tempo-synced echo/delay + subtle algorithmic reverb bus for bridging incompatible tempos/keys or cold endings.
+- **Scope:** `src/automix/dsp/{eq,filters,envelopes,fx_bus}.rs`.
+- **Prerequisites:** Phase 1 & Phase 7.
+- **Acceptance Criteria:**
+  - Zero clicks/zipper noise during parameter sweeps (verified via second-derivative discontinuity tests, matching upstream `eq.rs` testing rigor).
+  - Bass-swap combined low-end energy remains within ±1.5 dB of single-deck reference (no +6 dB bass buildup or dip).
+  - Denormal-free and NaN-safe; zero allocations on callback thread; feeds cleanly into upstream `Bridge` (`eq`, `stereo`, `limiter`).
+- **Regression Tests:** Frequency-response tests, bass-swap sum flatness, filter-sweep stability, denormal/NaN recovery, echo tail decay.
+- **Performance Validation:** <= 0.8 pp CPU during active transition; 0% when outside transition (bypassed).
+- **Risks:** Resonant filter instability at low sample rates (22.05 kHz); enforce `0.45 * sample_rate` Nyquist clamps as in upstream `src/audio/eq.rs`.
+- **Rollback Strategy:** Bypass per-deck EQ/FX bus -> pure equal-power gain crossfade.
+
+### Phase 9: Context-Aware Vocal Mixing
+- **Objectives:** Combine vocal phrase intervals (Phase 4), harmonic/melodic compatibility (Phase 5), and dynamic midrange EQ/ducking (Phase 8) to handle all four vocal regimes (I->I, V->I, I->V, V->V) cleanly without unnecessary vocal removal or collisions.
+- **Scope:** Refinement across `src/automix/planner/` and `src/automix/dsp/`.
+- **Prerequisites:** Phases 4, 5, 6, 8.
+- **Acceptance Criteria:**
+  - Clashing vocal-to-vocal overlaps are automatically shifted to instrumental windows or shortened to clean phrase/echo exits.
+  - Harmonically compatible vocal-to-vocal overlaps apply subtle complementary midrange carving and verified loudness balance.
+  - Zero premature cutoffs of outgoing vocal phrases when sufficient outro headroom exists.
+- **Regression Tests:** Multi-regime vocal synthetic test suite (4 regimes × compatible/clashing keys).
+- **Performance Validation:** Zero additional real-time cost over Phase 8.
+- **Risks:** False positives/negatives in vocal detection causing conservative transitions; tune confidence weighting conservatively (prefer clean exit over vocal collision).
+- **Rollback Strategy:** Fall back to conservative non-vocal-overlap scheduling flag.
+
+### Phase 10: Selective AI Stem Separation (Tier 3)
+- **Objectives:** Implement window-scoped local AI stem separation (transition window + 2–4 s context margin only, never full tracks) via `ort` (DirectML on Windows / CoreML on macOS / CPU fallback), invoked automatically only when Tier 1/2 scoring shows clear musical benefit (e.g., vocal-over-instrumental bridge or resolving an otherwise unavoidable vocal clash) and `ResourceManager` approves.
+- **Scope:** `src/automix/ai/stems.rs` + multi-stem deck feeding in `DualDeckMixer`.
+- **Prerequisites:** Phase 4 ORT runtime, Phase 9 vocal mixing, verified GPL-compatible model weights & opt-in on-demand model downloader (following upstream `node.rs`/`ytdlp.rs` SHA-256 verification pattern).
+- **Acceptance Criteria:**
+  - Separates a 16–20 s stereo window within deadline (< 1.5 s on RTX 4070 DirectML; gracefully skipped if estimated time exceeds remaining track budget).
+  - Zero GPU/VRAM retention after separation finishes or when gaming/rendering is active.
+  - Stem recombination (`vocals + instrumental` or 4-stem sum) aligns sample-accurately with unseparated track edges with click-free crossfade into/out of stem window.
+- **Regression Tests:** Window-edge seam continuity test, deadline-abort fallback test, model-absent graceful degradation test.
+- **Performance Validation:** Peak VRAM <= 1.2 GB during short burst, 0 MB idle; zero audio dropouts.
+- **Risks:** Model weight redistribution size/licensing; DirectML driver edge cases; stem bleed artifacts (mitigate with conservative dry/wet blending and strict musical-benefit threshold).
+- **Rollback Strategy:** Tier 3 disabled -> engine operates seamlessly on Tier 1 + Tier 2.
+
+### Phase 11: Adaptive Resource Management & Scheduling
+- **Objectives:** Build the production `ResourceManager` (Windows 11 power/battery, GPU 3D/VRAM telemetry via DXGI/PDH/NVML, CPU load, memory pressure, foreground gaming/3D workload detection) and bounded `AnalysisScheduler` with below-normal thread priority, instant generation cancellation, and strict deadlines.
+- **Scope:** `src/automix/{resources,scheduler}.rs` (with cross-platform trait + Windows/Linux/macOS probes).
+- **Prerequisites:** Phases 1–10.
+- **Acceptance Criteria:**
+  - Verified live stress tests alongside GPU/CPU synthetic load (simulating VALORANT / Unreal / Blender): Tier 3 and GPU EP automatically disengage within 2 s, VRAM drops to ~0 MB, and playback remains glitch-free.
+  - On battery power, Tier 3/GPU automatically disengages.
+  - Rapidly skipping 20 tracks in a row leaks zero tasks, zero threads, and cancels obsolete analyses within < 100 ms.
+- **Regression Tests:** Simulated resource-pressure policy unit tests + rapid-skip cancellation stress test.
+- **Performance Validation:** Steady-state scheduler overhead < 0.1% CPU; bounded thread count (<= 2 analysis workers).
+- **Risks:** Platform telemetry API latency or permissions on Windows (use non-admin Win32/DXGI/PDH APIs only).
+- **Rollback Strategy:** Conservative static policy (Tier 1 only, 1 low-priority worker).
+
+### Phase 12: Persistent Analysis Caching & Performance Optimization
+- **Objectives:** Add bounded SQLite (`rusqlite`, WAL mode) feature cache (`data_dir()/automix_cache.db`, default cap 64 MB, LRU eviction, schema versioning), profile CPU/RAM hotspots across analysis and DSP, and tune steady-state overhead to meet provisional targets (<= 1–2 pp CPU, ~30–80 MB RAM).
+- **Scope:** `src/automix/cache.rs` + SIMD/buffer optimizations across `src/automix/`.
+- **Prerequisites:** Phase 11.
+- **Acceptance Criteria:**
+  - Cache hit skips Tier 1/2 analysis in < 2 ms (off audio thread); cache never exceeds configured byte cap; corrupt DB auto-recreates cleanly.
+  - Meets provisional performance targets measured against Phase 0 baseline in Release build.
+- **Regression Tests:** Cache round-trip, schema migration/invalidation, LRU eviction cap, and corrupt-file recovery tests.
+- **Performance Validation:** Full Release benchmark delta report vs `PERFORMANCE_BASELINE.md`.
+- **Risks:** SQLite write contention during rapid queue browsing (mitigate with single dedicated writer / WAL mode / off-audio-thread access).
+- **Rollback Strategy:** In-memory ephemeral cache only.
+
+### Phase 13: Minimal AutoMix UI Integration
+- **Objectives:** Add the single **AutoMix** toggle to Settings › Playback (persisted in `app.ron`), coordinate cleanly with manual Crossfade/Gapless/Jam states, add i18n strings (`locales/en-US/` via `tr!` per `CONTRIBUTING.md`), and expose an opt-in developer diagnostics view (`src/automix/diagnostics.rs`).
+- **Scope:** Minimal additions to `src/ui/{mod,pages,playback,responses}.rs` and `locales/en-US/`.
+- **Prerequisites:** Phase 12.
+- **Acceptance Criteria:**
+  - Single toggle enables/disables AutoMix cleanly at runtime without restart.
+  - Turning AutoMix off stops all background analysis and restores exact upstream behavior.
+  - All user-visible strings use `tr!`; no unrelated UI redesigns.
+- **Regression Tests:** Settings persistence round-trip (`app.ron`), mode-switching state-machine tests, `cargo clippy --locked --all-targets -- -D warnings`.
+- **Performance Validation:** Zero UI frame-rate regression.
+- **Risks:** State desync when user toggles AutoMix mid-transition (finish or 40 ms fade-out cleanly before switching path).
+- **Rollback Strategy:** Revert thin UI toggle wiring.
+
+### Phase 14: Musical Quality Validation & Multi-Genre Listening Tests
+- **Objectives:** Conduct structured subjective and objective musical quality evaluation across diverse genres (Electronic/House/Techno, Pop, Hip-Hop/R&B, Rock/Metal, Acoustic/Folk, Classical/Jazz, Ambient, Live recordings, Podcasts/Spoken Word) and tune scoring weights, stretch bounds, and EQ/FX curves.
+- **Scope:** Offline batch evaluation harness + listening test protocol + parameter tuning.
+- **Prerequisites:** Phase 13.
+- **Acceptance Criteria:**
+  - Documented multi-genre listening scorecard showing >= 90% smooth/musical transitions and 0% jarring vocal clashes or tempo artifacts across curated test playlists.
+  - Verified graceful handling of hard pairs (e.g., 140 BPM EDM -> 75 BPM acoustic ballad, cold endings, podcast episodes).
+- **Regression Tests:** Updated golden planner scenarios capturing all tuning improvements.
+- **Performance Validation:** Re-verify CPU/RAM/GPU budgets under real streaming sessions.
+- **Risks:** Over-tuning for dance music at the expense of rock/classical/acoustic (enforce multi-genre scorecard balance).
+- **Rollback Strategy:** Versioned parameter presets allowing immediate revert of scoring weights.
+
+### Phase 15: Regression Testing, Production Stabilization & Packaging
+- **Objectives:** Full regression pass across all upstream + AutoMix features, long-duration soak testing (multi-hour playback, device hot-plug, AirPlay switching, sleep/wake, gaming coexistence), license/attribution verification, and release packaging checks (`installer/ytm-rs.iss`, portable zip, Linux/macOS CI).
+- **Scope:** End-to-end QA, crash/leak audit, documentation finalization.
+- **Prerequisites:** Phase 14 sign-off.
+- **Acceptance Criteria:**
+  - Zero test failures, zero clippy warnings, clean Release build, zero memory leaks over 4+ hour soak, verified GPL-3.0 compliance & upstream attribution.
+- **Regression Tests:** Complete automated suite + full manual verification checklist (every upstream feature in Phase 0 Section 9 + AutoMix scenarios).
+- **Performance Validation:** Final Release performance report compared side-by-side against Phase 0 `PERFORMANCE_BASELINE.md`.
+- **Risks:** Windows Fat-LTO release memory requirements on CI/local machines; native dependency packaging across OS targets.
+- **Rollback Strategy:** Release gating holds merge/tag until all criteria pass.

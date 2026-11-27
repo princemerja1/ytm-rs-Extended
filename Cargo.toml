@@ -81,6 +81,8 @@ plist = "1.10.4"
 realfft = "3.5"
 crc32fast = "1.5.2"
 uuid = { version = "1.27", features = ["v4"] }
+# Phase 1 dual-deck audio engine: wait-free SPSC PCM ring buffer (MIT OR Apache-2.0, zero deps).
+rtrb = "0.4.1"
 
 [target.'cfg(windows)'.dependencies]
 # Windows Credential Manager, for the Google and Spotify sign-ins.

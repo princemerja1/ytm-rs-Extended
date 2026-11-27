@@ -1719,9 +1719,17 @@ impl Backend {
         // first: it gets the whole bandwidth.
         let backup_stream = self.backup_stream.load(Ordering::Relaxed);
         let playing = self.current.lock().unwrap().as_ref().map(|(_, s)| s.clone());
+        let automix_on = crate::automix::DevConfig::is_enabled();
         let (found, ()) = tokio::join!(self.find_stream(&video_id), async {
             if let Some(s) = playing {
-                s.finished().await;
+                if automix_on {
+                    // Long windowed tracks (>40 MiB) never finish `done` while playing; wait for
+                    // safe lookahead or completion (bounded 15 s) while `download_behind` still
+                    // yields bandwidth whenever `current` is actively `filling()`.
+                    s.wait_ready_for_prefetch(std::time::Duration::from_secs(15)).await;
+                } else {
+                    s.finished().await;
+                }
             }
         });
         if moot() {
@@ -1733,6 +1741,10 @@ impl Backend {
         }
         log::debug!("prefetch {video_id}");
         let shared = self.start_stream(&video_id, found?, true);
+        if let Some(cfg) = crate::automix::DevConfig::from_env() {
+            let limit = shared.set_prefetch_window_secs(cfg.prefetch_window_secs);
+            log::debug!("prefetch {video_id}: automix window {} s -> {limit} blocks", cfg.prefetch_window_secs);
+        }
         if let Some((_, old)) = prefetched.replace((video_id, shared)) {
             old.cancel();
         }
@@ -2097,13 +2109,22 @@ impl Backend {
                     }
                     // Pre-decode the first Tempo block and warm head blocks off the audio thread
                     // so the real-time callback never stalls on the network at handoff.
-                    let song_ms = Arc::new(std::sync::atomic::AtomicU64::new(0));
-                    let tempo = Box::new(crate::audio::tempo::Tempo::new(decoder, this.audio.status.speed_arc(), std::time::Duration::ZERO, song_ms.clone()));
-                    shared2.warm_head(std::time::Duration::from_secs(1));
-                    if valid() {
-                        this.audio.send(AudioCmd::QueueNext { after, generation, tempo, song_ms, shared: shared2, fallback_duration_ms });
+                    if crate::automix::DevConfig::is_enabled() && !shared2.feed {
+                        shared2.warm_head(std::time::Duration::from_secs(1));
+                        if valid() {
+                            this.audio.send(AudioCmd::StageDualDeck { after, generation, decoder, shared: shared2, fallback_duration_ms });
+                        } else {
+                            drop_if_stale();
+                        }
                     } else {
-                        drop_if_stale();
+                        let song_ms = Arc::new(std::sync::atomic::AtomicU64::new(0));
+                        let tempo = Box::new(crate::audio::tempo::Tempo::new(decoder, this.audio.status.speed_arc(), std::time::Duration::ZERO, song_ms.clone()));
+                        shared2.warm_head(std::time::Duration::from_secs(1));
+                        if valid() {
+                            this.audio.send(AudioCmd::QueueNext { after, generation, tempo, song_ms, shared: shared2, fallback_duration_ms });
+                        } else {
+                            drop_if_stale();
+                        }
                     }
                 }
                 Err(e) => {
@@ -2350,8 +2371,12 @@ impl Backend {
         }
         let refresh = Some(self.refresher(source, video_id, &s));
         let (this, buffer) = (self.clone(), shared.clone());
+        let ahead: Option<stream::Ahead> = (prefetch && crate::automix::DevConfig::is_enabled()).then(|| {
+            let current = self.current.clone();
+            Arc::new(move || current.lock().unwrap().as_ref().map(|(_, s)| s.clone())) as stream::Ahead
+        });
         self.rt.spawn(async move {
-            stream::download(this.http(), s.media, s.user_agent, buffer.clone(), refresh).await;
+            stream::download_behind(this.http(), s.media, s.user_agent, buffer.clone(), refresh, ahead).await;
             // Fresh visionOS file URLs refused too: YouTube wants a PO token for them
             // here, past the first MiB. Its HLS segments play without one; the song
             // reopens where it stopped, and the rest of the session goes that way.

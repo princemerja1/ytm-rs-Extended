@@ -1,0 +1,81 @@
+# Testing Strategy (`TESTING_STRATEGY.md`)
+
+> **Classification:** Section 1 documents **Verified Facts** from upstream `ytm-rs` v0.4.0 @ `14d62b7`. Sections 2–5 define the **Proposed Testing Strategy** for YTM-RS Extended (Phases 1–15).
+
+---
+
+## 1. Test Baseline (Verified — Phase 1 Complete)
+
+Running `cargo test --locked` on branch `feature/intelligent-automix` executes **705 passing tests, 0 failures, and 44 ignored tests** (692 upstream tests + **13 new Phase 1 `automix` tests** covering Groups A–H + **1 ignored Release synthetic benchmark** `automix::tests::bench_phase1_synthetic_suite`). `cargo clippy --locked --all-targets -- -D warnings` passes with **0 warnings**.
+
+### Phase 1 Automated Tests Added (`src/automix/tests.rs`)
+- **Group A (Buffer):** ordering, ring wraparound, full-buffer backpressure, empty behavior, EOS, cancellation, producer/consumer shutdown.
+- **Group B (Mixer):** passthrough, Linear/EqualPower/SmoothFadeIn/SmoothFadeOut envelopes, stereo channel consistency, correlated headroom through upstream `Limiter`, opposite-phase cancellation.
+- **Group C (Sample Accuracy):** 0-frame error on non-block-aligned start/commit/end (`317`/`817`/`1317`), clock freeze & schedule accuracy across pause/resume.
+- **Group D (Real-Time Safety):** custom `#[global_allocator]` thread-local zero-allocation proof (`0` allocs, `0` deallocs across 30 blocks including overlap + rotation + RMS + 24-band spectrum), stalled Deck B isolation, worker panic isolation, deferred consumer drop, and underrun recovery (Deck B mid-overlap, Deck A/both empty with non-advancing source clock).
+- **Group E (State Machine):** 10-state transitions, stale generation rejection, duplicate commit rejection, queue mutation, seek, pause/resume, device loss, skip, shutdown.
+- **Group F (Format Normalization):** 44.1 <-> 48 kHz pitch preservation, mono -> stereo, bit-exact passthrough, 0-frame latency alignment, full EOS flush.
+- **Group G (Stress):** 60 rapid mixed-format skips, 10 consecutive full dual-deck rotations, repeated pause/resume, clean 2 -> 0 worker shutdown.
+- **Group H (Prefetch):** bounded 30–45 s file, long-windowed, and HLS prefetch block calculations.
+
+### Key Audio & Stream Tests Already in Upstream
+- **`src/audio.rs` (22 tests):** ALSA/WASAPI output device ranking, `started_gen`, sleep timer fade/cancel, `silent_tail`, linear crossfade mirror ramps, pause fade/instant-pause, pause-in-crossfade, `clear()` without stalling on closed/stalled devices, stereo neutrality, normalization curves & legacy key migration, AirPlay speaker volume handoff, log-volume curve switching, sample-accurate gapless chaining + norm glide, and cancelled/failed gapless gate.
+- **`src/audio/tempo.rs` (11 tests):** 1.0x bit-exact passthrough, 1.5x/0.5x resampling pitch & clock, dynamic speed change clock & click-freedom, `current_span_len` format boundaries, seek clock reset, WSOLA pitch preservation (0.5x–2.0x), and live keep-pitch toggle click-freedom.
+- **`src/audio/eq.rs` (13 tests):** Per-band gain accuracy, curve-to-slider fitting (< 0.1 dB across 1200+ curves & 5 sample rates), top-band Nyquist behavior, `headroom_db` peak finding, full-scale low-tone clipping protection during filter glides, slider drag stability, NaN recovery, bypass click-freedom, channel isolation.
+- **`src/audio/stereo.rs` (9 tests) & `limiter.rs` (5 tests) & `spectrum.rs` (3 tests):** Atomic packing, neutral bit-exact passthrough, mono/balance/BS2B crossfeed accuracy, glide click-freedom, denormal & NaN handling, 2 ms lookahead ceiling enforcement.
+- **`src/stream.rs`, `opus.rs`, `hls.rs`, `hls/transport.rs` (21 active + 5 ignored live tests):** CDN second-host failover, 20 s stall failover (paused tokio time), reader-drop cancellation, URL-refresh cancellation, windowed eviction, MP4 `elst` trimming, Matroska `DiscardPadding` parsing, ADTS/MPEG-TS unpacking (`src/hls/testdata/aac.ts`).
+- **43 `#[ignore]` tests:** Live network/YouTube/Spotify/Shazam/AirPlay tests, font rendering PNG checks, and vault stress tests requiring credentials, network access, or live audio hardware.
+
+### CI Enforcement (Verified in `.github/workflows/tests.yml`)
+Upstream CI runs on `windows-latest` and `ubuntu-22.04` (plus macOS in `release.yml`):
+```sh
+cargo test --locked
+cargo clippy --locked --all-targets -- -D warnings
+```
+Note: `cargo fmt --all -- --check` is **not** run in upstream CI and fails on unmodified upstream (4,668 diff hunks, because upstream uses longer line widths with no `rustfmt.toml`). Future AutoMix code under `src/automix/` should adopt consistent formatting without reformatting untouched upstream files.
+
+---
+
+## 2. Test Pyramid for YTM-RS Extended (Phases 1–15)
+
+### Layer 1: Deterministic Synthetic Audio Unit Tests (Zero Network, Zero Auth, Zero Hardware)
+All core DSP, dual-deck mixing, MIR analysis, and transition planning must be tested using **synthetically generated PCM fixtures** (never copyrighted music committed to Git, never live YouTube streams in CI):
+- **Signal generators (test-only helper crate/module):**
+  - Click tracks / synthetic four-on-the-floor kick+snare+hi-hat grids at exact BPMs (60–180 BPM), half-time/double-time traps, swing, and intentional tempo drift.
+  - Multi-bar harmonic chord progressions (major/minor/7th) across all 24 Camelot keys + key-clash pairs.
+  - Synthetic formant-modulated "vocal" tracks layered over instrumental beds (creating exact ground-truth vocal activity masks for I->I, V->I, I->V, V->V regimes).
+  - Fade-outs, cold endings, silence tails, and simulated SponsorBlock non-music boundaries.
+  - Mixed sample-rate pairs (44.1 kHz Deck A + 48 kHz Deck B) and mono/stereo pairs.
+- **Assertions:**
+  - **Sample accuracy:** Cross-correlation peak of Deck A click and Deck B click at `T_trigger` lands within **0 samples** (Phase 1) and within **<= 5 ms** across a 16-bar tempo-matched ramp (Phase 7).
+  - **Click / discontinuity freedom:** Second-difference impulse check `|y[n] - 2*y[n-1] + y[n-2]|` bounded on every transition start, EQ glide, filter sweep, pause/resume, seek-abort, and stem-window seam (matching upstream `eq.rs` L613).
+  - **Numerical safety:** Denormal flush (`v == 0.0 || v.is_normal()`), NaN/Inf recovery, peak ceiling under `Limiter`.
+  - **Real-time discipline:** Dedicated test harness verifying zero heap allocations (custom counting allocator in test) and zero blocking waits inside `DualDeckMixer::next()`.
+
+### Layer 2: Concurrency, State Machine & Resource-Policy Integration Tests
+- **State machine exhaustive transition tests:** Exercise every event (`TransitionStart`, `TransitionCommit`, `Pause`, `Resume`, `Seek`, `Skip`, `QueueMutated`, `DeviceLost`, `StreamError`, `AutoMixToggledOff`, `JamGuestEnabled`) in every state (`Idle`, `SingleDeck`, `Analyzing`, `Armed`, `Transitioning`, `FallbackFade`).
+- **Rapid-skip & cancellation fuzz/stress tests:** Trigger 50 rapid track changes with artificial stream delays; assert zero leaked threads, bounded RAM, and that stale analyses never arm `DualDeckMixer`.
+- **Resource degradation tests:** Mock `ResourceProbe` returning gaming GPU load (85% GPU / 7 GB VRAM), battery mode, and low RAM (< 1 GB free); assert automatic tier downgrade (Tier 3 -> Tier 2 -> Tier 1 -> Fallback) and VRAM/session release.
+- **SQLite cache tests:** Persistence round-trip, schema-version invalidation, LRU eviction strictly enforcing byte budget, and automatic recovery from a corrupted/truncated `.db` file.
+
+### Layer 3: Offline Objective Quality & Performance Benchmarks (`#[ignore]` / `cargo bench`)
+- **MIR accuracy harness:** Run Phase 2–5 analyzers against locally stored properly licensed / Creative Commons / open-dataset audio (e.g., GTZAN/Ballroom/MUSDB18-HQ/FMA stored *outside* the repository) and report BPM F-measure, downbeat F1, key accuracy, and vocal F1.
+- **Latency & resource benchmarks:** Automated Windows PowerShell benchmark harness (extending Phase 0's `PERFORMANCE_BASELINE.md` script) measuring Release startup, steady-state CPU/RAM/GPU/threads with AutoMix Off vs AutoMix On vs Active Transition vs Gaming/GPU Contention.
+
+### Layer 4: Human Multi-Genre Listening Tests (Phase 14)
+- Blind A/B listening protocol across >= 8 genres (Electronic, Pop, Hip-Hop, Rock, Acoustic, Jazz/Classical, Ambient, Spoken/Podcast) scoring:
+  1. Rhythmic smoothness & beat alignment (1–5)
+  2. Harmonic/melodic pleasantness (1–5)
+  3. Vocal respect / absence of vocal clash (1–5)
+  4. Loudness & bass balance (1–5)
+  5. Overall musical naturalness vs baseline gapless / 5 s crossfade (1–5)
+
+### Layer 5: Manual Application & Hardware Verification
+- Full upstream regression checklist (Section 9 of Phase 0) + real YouTube Music streaming, Windows WASAPI headphone hot-plug, AirPlay speaker handoff, offline `.m4a` playback, and live coexistence test alongside VALORANT / Blender / Unreal Engine.
+
+---
+
+## 3. Security, Privacy & Auth Testing Rules
+- Never commit authentication cookies, tokens, `app.ron` with user data, or copyrighted audio tracks.
+- All automated launches of `ytm-rs.exe` must pass an isolated `YTM_DATA_DIR` pointing to a temporary scratch directory.
+- Never run live authenticated tests without explicit user participation.

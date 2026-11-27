@@ -29,6 +29,8 @@ pub enum AudioCmd {
     Start { generation: u64, decoder: TrackDecoder, shared: Arc<Shared>, at: Duration },
     /// Queue the next song's pre-warmed `Tempo` source directly behind `after` for gapless playback.
     QueueNext { after: u64, generation: u64, tempo: Box<tempo::Tempo<TrackDecoder>>, song_ms: Arc<AtomicU64>, shared: Arc<Shared>, fallback_duration_ms: u64 },
+    /// Experimental Phase 1 dual-deck: stage next track's raw decoder onto background Deck B worker.
+    StageDualDeck { after: u64, generation: u64, decoder: TrackDecoder, shared: Arc<Shared>, fallback_duration_ms: u64 },
     /// Drop any queued gapless next track that hasn't started yet (queue/settings changed).
     ClearNext,
     /// Internal: the queued gapless track `generation` just started pulling samples.
@@ -88,6 +90,11 @@ pub enum AudioEvent {
     PrepareNext { generation: u64 },
     /// The staged gapless track `generation` is now playing seamlessly after the previous one.
     GaplessAdvanced { generation: u64 },
+    /// Experimental Phase 1 dual-deck transition lifecycle notifications (clock-driven).
+    TransitionStarted { out_generation: u64, in_generation: u64 },
+    TransitionCommitted { generation: u64 },
+    TransitionCompleted { generation: u64 },
+    TransitionCancelled { out_generation: u64, in_generation: u64 },
     /// The song's download failed, so playback stopped at `at` (or a seek to `at`
     /// couldn't be served). Reopening the song there resolves a fresh stream.
     Interrupted { generation: u64, at: Duration, failure: stream::DownloadFailure },
@@ -133,10 +140,10 @@ pub struct AudioStatus {
     /// The volume slider follows loudness (cubic) rather than amplitude.
     log_volume: AtomicBool,
     /// Smoothed output loudness 0..1 (f32 bits), for audio-reactive visuals.
-    level: AtomicU32,
+    pub(crate) level: AtomicU32,
     /// The visualizer's bars (see `spectrum`), measured only while it's on.
-    spectrum: spectrum::Bars,
-    spectrum_on: AtomicBool,
+    pub(crate) spectrum: spectrum::Bars,
+    pub(crate) spectrum_on: AtomicBool,
     /// How far the output device runs behind the position (its buffer), in ms.
     latency_ms: AtomicU32,
     /// How the network speakers picked are doing, for "Play on" to show.
@@ -151,7 +158,7 @@ pub struct AudioStatus {
     gapless: AtomicBool,
     /// Paused, or on the way there: songs fade to silence, and back up when it's cleared
     /// (see `Meter`).
-    hushed: AtomicBool,
+    pub(crate) hushed: AtomicBool,
     /// How far that fade has turned the playing song down, 0..1 (f32 bits), for a decoder
     /// put in meanwhile (a seek's) to carry on from.
     faded: AtomicU32,
@@ -160,7 +167,7 @@ pub struct AudioStatus {
     /// by headphones unplugged).
     silenced: AtomicU32,
     /// Pausing and playing again are instant, with no fade (Settings › Sound).
-    instant_pause: AtomicBool,
+    pub(crate) instant_pause: AtomicBool,
     /// A song ends where it goes silent for good (Settings › Playback).
     skip_silence: AtomicBool,
     /// The equalizer's settings, applied to everything on its way to the device.
@@ -849,6 +856,8 @@ fn show_norm(status: &AudioStatus, shared: Option<&Shared>) {
 /// without touching the players or the songs in them.
 struct Output {
     mixer: Mixer,
+    channels: u16,
+    rate: u32,
     /// Our mixer's output while no device has it; the device's `Bridge` holds it.
     slot: Arc<std::sync::Mutex<Option<MixerSource>>>,
     sink: Option<MixerDeviceSink>,
@@ -895,6 +904,8 @@ impl Output {
         }
         let output = Self {
             mixer,
+            channels: channels.get(),
+            rate: rate.get(),
             slot: Arc::new(std::sync::Mutex::new(Some(source))),
             sink: None,
             remote: None,
@@ -1371,6 +1382,16 @@ fn run(
     }
     let mut player = Player::connect_new(&output.mixer);
     player.set_volume(slider_gain(&status, volume));
+    // Experimental Phase 1 dual-deck controller: None by default (zero workers/buffers/overhead).
+    let mut automix: Option<crate::automix::controller::AutoMixController> = crate::automix::DevConfig::from_env().map(|cfg| {
+        let format = crate::automix::AudioFormat::new(output.rate, output.channels);
+        let (ctrl, mixer) = crate::automix::controller::AutoMixController::new(cfg, format, Some(status.clone()));
+        ctrl.set_volume(slider_gain(&status, volume));
+        output.mixer.add(mixer);
+        log::info!("audio: experimental Phase 1 dual-deck enabled ({} Hz, {} ch, overlap {} ms, {:?})", format.sample_rate, format.channels, cfg.overlap_ms, cfg.envelope);
+        ctrl
+    });
+    let mut dual_active = false;
     // The playing source's fade-out and normalization controls (see `Meter`).
     let mut fade_out = Arc::new(AtomicU32::new(0));
     let mut norm = Arc::new(AtomicU32::new(1f32.to_bits()));
@@ -1502,7 +1523,8 @@ fn run(
                     sleep_vol = sleep_vol.min(timer.gain(Instant::now()));
                 }
                 sleep_hush = false;
-                player.set_volume(bar_gain(&status, &output, f32::from_bits(status.volume.load(Ordering::Relaxed))) * sleep_vol);
+                let bar_v = bar_gain(&status, &output, f32::from_bits(status.volume.load(Ordering::Relaxed))) * sleep_vol;
+                player.set_volume(bar_v);
                 // Fade in only over a song still playing, both over the same length.
                 fading.retain(|f| !f.player.empty());
                 let crossfade = status.crossfade_ms.load(Ordering::Relaxed);
@@ -1511,14 +1533,34 @@ fn run(
                     fade_in = f.start(crossfade);
                     log::debug!("audio: crossfade into generation {generation} over {fade_in} ms");
                 }
-                fade_out = Arc::new(AtomicU32::new(0));
-                norm = Arc::new(AtomicU32::new(gain.to_bits()));
-                song_ms = Arc::new(AtomicU64::new(0));
-                player.append(Meter::new(tempo(decoder, at, &song_ms), status.clone(), fade_in, fade_out.clone()).with_norm(norm.clone()));
-                player.play();
-                // 0 means the stream didn't say; keep the length the UI already knows.
-                if s.duration_ms > 0 {
-                    status.duration_ms.store(s.duration_ms, Ordering::Relaxed);
+                let use_dual = automix.is_some() && !s.feed && crossfade == 0 && (status.speed() - 1.0).abs() < 1e-4;
+                if use_dual && let Some(ctrl) = &mut automix {
+                    fading.clear();
+                    fade_out = Arc::new(AtomicU32::new(0));
+                    norm = Arc::new(AtomicU32::new(gain.to_bits()));
+                    song_ms = Arc::new(AtomicU64::new(at.as_millis() as u64));
+                    if s.duration_ms > 0 {
+                        status.duration_ms.store(s.duration_ms, Ordering::Relaxed);
+                    }
+                    let dur_ms = status.duration_ms.load(Ordering::Relaxed);
+                    ctrl.set_volume(bar_v);
+                    ctrl.set_paused(false, true);
+                    ctrl.start_primary(generation, Box::new(decoder), Some(s.clone()), at.as_millis() as u64, dur_ms, gain, !at.is_zero());
+                    dual_active = true;
+                } else {
+                    if dual_active && let Some(ctrl) = &mut automix {
+                        ctrl.stop_all();
+                        dual_active = false;
+                    }
+                    fade_out = Arc::new(AtomicU32::new(0));
+                    norm = Arc::new(AtomicU32::new(gain.to_bits()));
+                    song_ms = Arc::new(AtomicU64::new(0));
+                    player.append(Meter::new(tempo(decoder, at, &song_ms), status.clone(), fade_in, fade_out.clone()).with_norm(norm.clone()));
+                    player.play();
+                    // 0 means the stream didn't say; keep the length the UI already knows.
+                    if s.duration_ms > 0 {
+                        status.duration_ms.store(s.duration_ms, Ordering::Relaxed);
+                    }
                 }
                 length = status.duration();
                 quiet_from = None;
@@ -1560,9 +1602,31 @@ fn run(
                 log::debug!("audio: queued gapless generation {generation} behind {after} (norm {gain:.3})");
                 queued = Some(Queued { generation, shared: s, fallback_duration_ms, fade_out: next_fade_out, song_ms: next_song_ms, norm: next_norm, cancelled, started });
             }
+            Ok(AudioCmd::StageDualDeck { after, generation, decoder, shared: s, fallback_duration_ms }) => {
+                let ok = dual_active
+                    && after == current
+                    && current != 0
+                    && status.staged_gen.load(Ordering::Acquire) == generation
+                    && !status.hushed.load(Ordering::Relaxed)
+                    && !status.stop_at_end.load(Ordering::Relaxed)
+                    && (status.speed() - 1.0).abs() < 1e-4;
+                if ok && let Some(ctrl) = &mut automix {
+                    let gain = norm_gain(&status, Some(&s));
+                    if !ctrl.stage_secondary(after, generation, Box::new(decoder), Some(s.clone()), fallback_duration_ms, gain, None)
+                        && shared.as_ref().is_none_or(|c| !Arc::ptr_eq(c, &s))
+                    {
+                        s.cancel();
+                    }
+                } else if shared.as_ref().is_none_or(|c| !Arc::ptr_eq(c, &s)) {
+                    s.cancel();
+                }
+            }
             Ok(AudioCmd::ClearNext) => {
                 if clear_queued(&mut queued, &mut prepare_sent, false) {
                     log::debug!("audio: cleared queued gapless track");
+                }
+                if dual_active && let Some(ctrl) = &mut automix {
+                    ctrl.cancel_secondary(crate::automix::CancelReason::QueueMutated);
                 }
             }
             Ok(AudioCmd::GaplessStarted(generation)) => {
@@ -1613,16 +1677,23 @@ fn run(
                 }
                 log::debug!("audio: seek to {at:?} via new decoder (seekable: {s})");
                 seekable = s;
-                let paused = player.is_paused();
+                let paused = if dual_active { status.hushed.load(Ordering::Relaxed) } else { player.is_paused() };
                 clear_queued(&mut queued, &mut prepare_sent, true);
                 clear(&mut player, &output);
                 // What went out from the old spot while the decoder was being built.
                 output.flush();
-                fade_out = Arc::new(AtomicU32::new(0));
-                song_ms = Arc::new(AtomicU64::new(0));
-                player.append(Meter::new(tempo(decoder, at, &song_ms), status.clone(), 0, fade_out.clone()).with_norm(norm.clone()));
-                if !paused {
-                    player.play();
+                if dual_active && let Some(ctrl) = &mut automix {
+                    let gain = f32::from_bits(norm.load(Ordering::Relaxed));
+                    let dur_ms = status.duration_ms.load(Ordering::Relaxed);
+                    ctrl.start_primary(generation, Box::new(decoder), shared.clone(), at.as_millis() as u64, dur_ms, gain, s);
+                    ctrl.set_paused(paused, true);
+                } else {
+                    fade_out = Arc::new(AtomicU32::new(0));
+                    song_ms = Arc::new(AtomicU64::new(0));
+                    player.append(Meter::new(tempo(decoder, at, &song_ms), status.clone(), 0, fade_out.clone()).with_norm(norm.clone()));
+                    if !paused {
+                        player.play();
+                    }
                 }
                 // Paused, nothing else tells the UI (and the system media controls) where it is now.
                 status.set_position(at.as_millis() as u64);
@@ -1637,12 +1708,16 @@ fn run(
                 // is it staged again until playing resumes (`hushed`).
                 clear_queued(&mut queued, &mut prepare_sent, false);
                 status.hushed.store(true, Ordering::Relaxed);
+                if dual_active && let Some(ctrl) = &mut automix {
+                    ctrl.set_paused(true, true);
+                }
                 output.remote.as_ref().inspect(|a| a.pause());
                 held = true;
                 pause_at = None;
                 player.pause();
                 fading.iter().for_each(|f| f.player.pause());
-                status.set_heard(song_pos(&song_ms));
+                let cur_p = if dual_active && let Some(ctrl) = &automix { Duration::from_millis(ctrl.active_source_ms()) } else { song_pos(&song_ms) };
+                status.set_heard(cur_p);
                 status.playing.store(false, Ordering::Relaxed);
                 wake();
             }
@@ -1655,6 +1730,9 @@ fn run(
                 // meanwhile (the media controls' and the window's) doesn't put that off.
                 // With the fade off, it's over in a few ms.
                 status.hushed.store(true, Ordering::Relaxed);
+                if dual_active && let Some(ctrl) = &mut automix {
+                    ctrl.set_paused(true, status.instant_pause.load(Ordering::Relaxed));
+                }
                 if !player.is_paused() && pause_at.is_none() {
                     let after = if status.instant_pause.load(Ordering::Relaxed) { INSTANT_PAUSE_AFTER } else { PAUSE_AFTER };
                     pause_at = Some(Instant::now() + after);
@@ -1683,10 +1761,16 @@ fn run(
                         sleep_vol = 1.0;
                         let v = bar_gain(&status, &output, f32::from_bits(status.volume.load(Ordering::Relaxed)));
                         player.set_volume(v);
+                        if let Some(ctrl) = &automix {
+                            ctrl.set_volume(v);
+                        }
                         fading.iter().for_each(|f| f.player.set_volume(v));
                     }
                     // Fades back in from where the pause got to (in a few ms with the fade off).
                     status.hushed.store(false, Ordering::Relaxed);
+                    if dual_active && let Some(ctrl) = &mut automix {
+                        ctrl.set_paused(false, status.instant_pause.load(Ordering::Relaxed));
+                    }
                     sleep_hush = false;
                     pause_at = None;
                     player.play();
@@ -1745,6 +1829,10 @@ fn run(
                     clear(&mut player, &output);
                     fading.clear();
                 }
+                if dual_active && let Some(ctrl) = &mut automix {
+                    ctrl.stop_all();
+                    dual_active = false;
+                }
                 current = 0;
                 prepared_seek = Prepared::default();
                 // Also stops a seek still waiting on this download.
@@ -1767,6 +1855,14 @@ fn run(
                 // Silence before the seek isn't silence after it (a hidden track's start).
                 quiet_from = None;
                 clear_queued(&mut queued, &mut prepare_sent, false);
+                if dual_active && let Some(ctrl) = &mut automix {
+                    // If a transition already committed ownership to the incoming track, seeking
+                    // targets the newly committed track (`AudioCmd::Replace` will reload primary);
+                    // otherwise cancel the prepared/overlapping outgoing secondary cleanly.
+                    if !ctrl.is_committed() {
+                        ctrl.cancel_secondary(crate::automix::CancelReason::Seek);
+                    }
+                }
                 // A seek while paused is where to carry on from.
                 rewind = None;
                 output.flush();
@@ -1782,7 +1878,8 @@ fn run(
                 // device to take the seek, a new decoder (below) instead. Likewise for a
                 // podcast feed's file not all in memory: its seek reads at the new spot,
                 // which would wait on the download inside the device's callback.
-                let in_place = seekable && shared.as_ref().is_none_or(|s| !s.feed || s.is_complete());
+                // In dual-deck mode, always build seeks off-thread so the RT callback never blocks.
+                let in_place = !dual_active && seekable && shared.as_ref().is_none_or(|s| !s.feed || s.is_complete());
                 if in_place && output.pulled() && player.try_seek(pos).is_ok() {
                     log::debug!("audio: seek to {pos:?} in place");
                     status.set_position(pos.as_millis() as u64);
@@ -1839,9 +1936,13 @@ fn run(
                 output.open(tx.clone(), &status);
                 // The device itself went away, not a hiccup on the same one: pause, as
                 // unplugging headphones does, rather than carry on out of the speakers.
-                if output.device != was && !player.is_paused() && (current != 0 || !fading.is_empty()) {
+                let device_playing = if dual_active { !status.hushed.load(Ordering::Relaxed) } else { !player.is_paused() };
+                if output.device != was && device_playing && (current != 0 || !fading.is_empty()) {
                     log::info!("audio: output device gone, pausing");
                     clear_queued(&mut queued, &mut prepare_sent, false);
+                    if dual_active && let Some(ctrl) = &mut automix {
+                        ctrl.on_device_lost();
+                    }
                     status.hushed.store(true, Ordering::Relaxed);
                     status.silence();
                     pause_at = None;
@@ -1895,6 +1996,12 @@ fn run(
                 }
                 let v = bar_gain(&status, &output, v) * sleep_vol;
                 player.set_volume(v);
+                if let Some(ctrl) = &automix {
+                    ctrl.set_volume(v);
+                    if dual_active && current != 0 {
+                        ctrl.set_norm_gain(current, norm_gain(&status, shared.as_deref()));
+                    }
+                }
                 norm.store(norm_gain(&status, shared.as_deref()).to_bits(), Ordering::Relaxed);
                 // The level may be what changed.
                 if shared.is_some() {
@@ -1958,6 +2065,9 @@ fn run(
             sleep_vol = next;
             let v = bar_gain(&status, &output, f32::from_bits(status.volume.load(Ordering::Relaxed))) * sleep_vol;
             player.set_volume(v);
+            if let Some(ctrl) = &automix {
+                ctrl.set_volume(v);
+            }
             for f in &fading {
                 f.player.set_volume(v);
             }
@@ -1968,20 +2078,24 @@ fn run(
         }
         // Follow the default device while playing (headphones connecting take over).
         // A failed device is `DeviceLost`'s to handle (it decides whether to pause).
-        if (current != 0 || !fading.is_empty())
-            && !player.is_paused()
+        let actively_playing = (current != 0 || !fading.is_empty()) && if dual_active { !status.hushed.load(Ordering::Relaxed) } else { !player.is_paused() };
+        if actively_playing
             && output.checked.elapsed() >= DEVICE_CHECK
             && !output.lost.load(Ordering::Relaxed)
             && (!output.is_open() || output.default_changed())
         {
             output.open(tx.clone(), &status);
+            if let Some(ctrl) = &mut automix {
+                ctrl.on_destination_changed();
+            }
         }
         // A speaker that held a pause gone (let go after a while, or another device picked):
         // what it held is lost, so playing again goes back to what it last played.
         if held && !output.pauses() {
             held = false;
             if current != 0 {
-                rewind = Some(status.set_heard(song_pos(&song_ms)));
+                let cur_p = if dual_active && let Some(ctrl) = &automix { Duration::from_millis(ctrl.active_source_ms()) } else { song_pos(&song_ms) };
+                rewind = Some(status.set_heard(cur_p));
             }
         }
         // The volume's the speaker's while one plays, and the players' otherwise. The slider
@@ -2000,6 +2114,9 @@ fn run(
             // Normalization is each song's `Meter`'s, not the players'.
             let v = bar_gain(&status, &output, f32::from_bits(status.volume.load(Ordering::Relaxed))) * sleep_vol;
             player.set_volume(v);
+            if let Some(ctrl) = &automix {
+                ctrl.set_volume(v);
+            }
             for f in &fading {
                 f.player.set_volume(v);
             }
@@ -2007,7 +2124,7 @@ fn run(
             wake();
         }
         // Let go of the device once nothing has played for a while; playing opens it again.
-        if (current != 0 || !fading.is_empty()) && !player.is_paused() {
+        if actively_playing {
             idle_since = None;
         } else if idle_since.get_or_insert_with(Instant::now).elapsed() >= IDLE_CLOSE && output.is_open() {
             log::info!("audio: nothing playing, letting go of the output device");
@@ -2025,7 +2142,106 @@ fn run(
                 log::debug!("audio: crossfade done");
             }
         }
-        if current != 0 {
+        if current != 0 && dual_active && let Some(ctrl) = &mut automix {
+            ctrl.set_output_latency_ms(status.latency_ms.load(Ordering::Relaxed));
+            ctrl.on_speed_changed(status.speed());
+            let pos = Duration::from_millis(ctrl.active_source_ms());
+            status.set_position(pos.as_millis() as u64);
+            // Stage Deck B earlier than gapless so background decode fills the SPSC buffer before overlap.
+            if !prepare_sent
+                && ctrl.secondary_generation() == 0
+                && status.crossfade_ms.load(Ordering::Relaxed) == 0
+                && !status.stop_at_end.load(Ordering::Relaxed)
+                && !status.hushed.load(Ordering::Relaxed)
+                && (status.speed() - 1.0).abs() < 1e-4
+                && let Some(d) = length
+                && d > Duration::from_secs(6)
+                && pos + ctrl.config().stage_before().min(d / 2) >= d
+                && shared.as_ref().is_some_and(|s| s.error().is_none() && !s.feed)
+            {
+                prepare_sent = true;
+                let _ = events.send(AudioEvent::PrepareNext { generation: current });
+                wake();
+            }
+            for notice in ctrl.poll() {
+                use crate::automix::controller::ControllerNotice;
+                match notice {
+                    ControllerNotice::TransitionStarted { out_generation, in_generation } => {
+                        let _ = events.send(AudioEvent::TransitionStarted { out_generation, in_generation });
+                        wake();
+                    }
+                    ControllerNotice::TransitionCommitted { generation, duration_ms, stream_ms } => {
+                        if status.wanted_gen.compare_exchange(current, generation, Ordering::AcqRel, Ordering::Relaxed).is_ok() {
+                            let _ = status.staged_gen.compare_exchange(generation, 0, Ordering::AcqRel, Ordering::Relaxed);
+                            current = generation;
+                            // Immediately switch `shared` to the committed incoming track so seeks and
+                            // normalization updates during the overlap tail operate on the new track.
+                            if let Some(next_shared) = ctrl.secondary_shared() {
+                                show_norm(&status, Some(&next_shared));
+                                prepared_seek = start_prepared_seek(&next_shared, false);
+                                shared = Some(next_shared);
+                            }
+                            prepare_sent = false;
+                            ending_sent = false;
+                            quiet_from = None;
+                            seekable = false;
+                            status.duration_ms.store(duration_ms, Ordering::Relaxed);
+                            length = status.duration();
+                            status.stream_ms.store(stream_ms, Ordering::Relaxed);
+                            status.started_gen.store(generation, Ordering::Release);
+                            status.set_position(ctrl.active_source_ms());
+                            status.playing.store(true, Ordering::Relaxed);
+                            let _ = events.send(AudioEvent::TransitionCommitted { generation });
+                            wake();
+                        } else {
+                            ctrl.stop_all();
+                            dual_active = false;
+                            current = 0;
+                        }
+                    }
+                    ControllerNotice::TransitionCompleted { generation } => {
+                        if let Some(p_shared) = ctrl.primary_shared() {
+                            shared = Some(p_shared);
+                        }
+                        let _ = events.send(AudioEvent::TransitionCompleted { generation });
+                        wake();
+                    }
+                    ControllerNotice::TransitionCancelled { out_generation, in_generation, .. } => {
+                        let _ = status.staged_gen.compare_exchange(in_generation, 0, Ordering::AcqRel, Ordering::Relaxed);
+                        let _ = events.send(AudioEvent::TransitionCancelled { out_generation, in_generation });
+                        wake();
+                    }
+                    ControllerNotice::Finished { generation } => {
+                        let _ = events.send(AudioEvent::Finished { generation });
+                        current = 0;
+                        shared = None;
+                        dual_active = false;
+                        status.playing.store(false, Ordering::Relaxed);
+                        wake();
+                    }
+                    ControllerNotice::Interrupted { generation, at_ms } => {
+                        let ev = match shared.as_ref().and_then(|s| s.failure()) {
+                            Some(failure) => AudioEvent::Interrupted { generation, at: Duration::from_millis(at_ms), failure },
+                            None => AudioEvent::Finished { generation },
+                        };
+                        let _ = events.send(ev);
+                        current = 0;
+                        shared = None;
+                        dual_active = false;
+                        status.playing.store(false, Ordering::Relaxed);
+                        wake();
+                    }
+                    ControllerNotice::Error { .. } => {
+                        let _ = events.send(AudioEvent::Error("dual-deck decoder error".to_owned()));
+                        current = 0;
+                        shared = None;
+                        dual_active = false;
+                        status.playing.store(false, Ordering::Relaxed);
+                        wake();
+                    }
+                }
+            }
+        } else if current != 0 {
             let pos = song_pos(&song_ms);
             status.set_position(pos.as_millis() as u64);
             // Start the next song early, to crossfade into it. Not for songs barely
@@ -2435,7 +2651,7 @@ mod tests {
         use std::num::NonZero;
         let (mixer, source) = rodio::mixer::mixer(NonZero::new(2).unwrap(), NonZero::new(48_000).unwrap());
         // Let go of while paused: nothing pulls the mixer.
-        let output = Output { mixer, slot: Arc::new(std::sync::Mutex::new(Some(source))), sink: None, remote: None, connecting: None, handshake: None, remote_retry: true, notice: None, speaker_level: None, device: None, destination: Destination::default(), lost: Default::default(), checked: Instant::now() };
+        let output = Output { mixer, channels: 2, rate: 48_000, slot: Arc::new(std::sync::Mutex::new(Some(source))), sink: None, remote: None, connecting: None, handshake: None, remote_retry: true, notice: None, speaker_level: None, device: None, destination: Destination::default(), lost: Default::default(), checked: Instant::now() };
         let mut player = Player::connect_new(&output.mixer);
         player.set_volume(0.5);
         player.append(rodio::buffer::SamplesBuffer::new(NonZero::new(2).unwrap(), NonZero::new(48_000).unwrap(), vec![0.0; 96_000]));
@@ -2453,7 +2669,7 @@ mod tests {
         use std::num::NonZero;
         let (mixer, source) = rodio::mixer::mixer(NonZero::new(2).unwrap(), NonZero::new(48_000).unwrap());
         // Playing, through a device that stopped pulling before it reported itself gone.
-        let output = Output { mixer, slot: Arc::new(std::sync::Mutex::new(None)), sink: None, remote: None, connecting: None, handshake: None, remote_retry: true, notice: None, speaker_level: None, device: None, destination: Destination::default(), lost: Default::default(), checked: Instant::now() };
+        let output = Output { mixer, channels: 2, rate: 48_000, slot: Arc::new(std::sync::Mutex::new(None)), sink: None, remote: None, connecting: None, handshake: None, remote_retry: true, notice: None, speaker_level: None, device: None, destination: Destination::default(), lost: Default::default(), checked: Instant::now() };
         let mut player = Player::connect_new(&output.mixer);
         player.set_volume(0.25);
         player.append(rodio::buffer::SamplesBuffer::new(NonZero::new(2).unwrap(), NonZero::new(48_000).unwrap(), vec![0.5; 96_000]));

@@ -1,0 +1,448 @@
+//! Control-plane coordinator (`AutoMixController`) owned by the `"audio"` thread.
+//!
+//! Instantiated ONLY when experimental dual-deck mode is enabled (`YTM_AUTOMIX_DEV`).
+//! Coordinates:
+//! - Two bounded, reusable `DecodeWorker`s (`automix-dec-a`, `automix-dec-b`).
+//! - Preallocated bounded SPSC PCM ring buffers (~3-4 s per deck).
+//! - `TransitionStateMachine` (strict generation checking & exactly-once commit).
+//! - Sample-accurate transition arming on `DualDeckMixer`'s `SharedClock`.
+//! - Non-RT deferred destruction of retired `PcmConsumer`s.
+//! - Cooperative cancellation of obsolete decode workers & upstream `stream::Shared` buffers.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use crate::audio::AudioStatus;
+use crate::stream::Shared;
+
+use super::buffer::pcm_ring;
+use super::deck::DeckControl;
+use super::decoder::{BoxedAudioSource, DecodeJob, DecodeWorker};
+use super::diagnostics::{AutoMixDiagnostics, DiagnosticsSnapshot};
+use super::mixer::{DualDeckMixer, MixerChannels, MixerCmd, MixerEvent};
+use super::transition::{StateEvent, StepOutcome, TransitionState, TransitionStateMachine};
+use super::{AudioFormat, CancelReason, DeckId, DevConfig, TransitionEvent, TransitionSchedule};
+
+/// Control-plane events returned to `audio::run` after polling the dual-deck engine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ControllerNotice {
+    TransitionStarted { out_generation: u64, in_generation: u64 },
+    TransitionCommitted { generation: u64, duration_ms: u64, stream_ms: u64 },
+    TransitionCompleted { generation: u64 },
+    TransitionCancelled { out_generation: u64, in_generation: u64, reason: CancelReason },
+    Finished { generation: u64 },
+    Interrupted { generation: u64, at_ms: u64 },
+    Error { generation: u64 },
+}
+
+/// Non-RT owner of the dual-deck subsystem. Lives on the `"audio"` thread (or test harness).
+pub struct AutoMixController {
+    config: DevConfig,
+    format: AudioFormat,
+    capacity_frames: usize,
+    workers: [DecodeWorker; 2],
+    /// Maps logical Primary -> physical worker slot index (flips on every deck rotation!).
+    primary_worker: usize,
+    primary: DeckControl,
+    secondary: DeckControl,
+    sm: TransitionStateMachine,
+    channels: MixerChannels,
+    armed_schedule: Option<TransitionSchedule>,
+    last_diag_log: Instant,
+}
+
+impl AutoMixController {
+    /// Construct the dual-deck controller and its paired real-time `DualDeckMixer` source.
+    /// Caller attaches the returned `DualDeckMixer` to `output.mixer` upstream of `Bridge`.
+    pub fn new(config: DevConfig, format: AudioFormat, upstream_status: Option<Arc<AudioStatus>>) -> (Self, DualDeckMixer) {
+        let diagnostics = Arc::new(AutoMixDiagnostics::new());
+        let (mixer, channels) = DualDeckMixer::new(format, upstream_status, diagnostics.clone(), config.log_diagnostics);
+        let capacity_frames = format.frames_for_duration(Duration::from_millis(config.buffer_ms as u64)).max(1024) as usize;
+
+        let worker_a = DecodeWorker::spawn("automix-dec-a", diagnostics.clone());
+        let worker_b = DecodeWorker::spawn("automix-dec-b", diagnostics);
+
+        let controller = Self {
+            config,
+            format,
+            capacity_frames,
+            workers: [worker_a, worker_b],
+            primary_worker: 0,
+            primary: DeckControl::empty(DeckId::A),
+            secondary: DeckControl::empty(DeckId::B),
+            sm: TransitionStateMachine::new(true),
+            channels,
+            armed_schedule: None,
+            last_diag_log: Instant::now(),
+        };
+        (controller, mixer)
+    }
+
+    pub const fn config(&self) -> DevConfig {
+        self.config
+    }
+
+    pub const fn format(&self) -> AudioFormat {
+        self.format
+    }
+
+    pub const fn state(&self) -> TransitionState {
+        self.sm.state()
+    }
+
+    pub const fn primary_generation(&self) -> u64 {
+        self.primary.generation
+    }
+
+    pub const fn secondary_generation(&self) -> u64 {
+        self.secondary.generation
+    }
+
+    pub fn primary_shared(&self) -> Option<Arc<Shared>> {
+        self.primary.shared.clone()
+    }
+
+    pub fn secondary_shared(&self) -> Option<Arc<Shared>> {
+        self.secondary.shared.clone()
+    }
+
+    pub fn is_committed(&self) -> bool {
+        self.sm.state() == TransitionState::Committed
+    }
+
+    /// Source position of whichever deck currently owns playback (`secondary` once
+    /// `TransitionCommitted` fires, otherwise `primary`).
+    pub fn active_source_ms(&self) -> u64 {
+        self.channels.clock_telemetry.active_source_ms()
+    }
+
+    pub fn primary_source_ms(&self) -> u64 {
+        self.channels.clock_telemetry.primary_source_ms()
+    }
+
+    pub fn primary_buffer_occupancy_frames(&self) -> usize {
+        self.primary.meta.as_ref().map_or(0, |m| m.occupancy_frames())
+    }
+
+    pub fn secondary_buffer_occupancy_frames(&self) -> usize {
+        self.secondary.meta.as_ref().map_or(0, |m| m.occupancy_frames())
+    }
+
+    pub fn rendered_frames(&self) -> u64 {
+        self.channels.clock_telemetry.rendered_frames()
+    }
+
+    pub fn set_output_latency_ms(&self, ms: u32) {
+        self.channels.clock_telemetry.set_output_latency_ms(ms);
+    }
+
+    pub fn diagnostics(&self) -> DiagnosticsSnapshot {
+        self.channels.diagnostics.snapshot()
+    }
+
+    pub fn set_volume(&self, v: f32) {
+        self.channels.volume_bits.store(v.clamp(0.0, 2.0).to_bits(), Ordering::Relaxed);
+        let _ = self.channels.cmd_tx.send(MixerCmd::SetVolume(v));
+    }
+
+    pub fn set_norm_gain(&self, generation: u64, gain: f32) {
+        let _ = self.channels.cmd_tx.send(MixerCmd::SetNormGain { generation, gain });
+    }
+
+    pub fn set_paused(&mut self, paused: bool, instant: bool) {
+        let ev = if paused { StateEvent::Pause } else { StateEvent::Resume };
+        let _ = self.sm.apply(ev);
+        let _ = self.channels.cmd_tx.send(MixerCmd::SetPaused { paused, instant });
+    }
+
+    pub fn on_device_lost(&mut self) {
+        let _ = self.sm.apply(StateEvent::DeviceLost);
+        self.cancel_secondary(CancelReason::DeviceLost);
+    }
+
+    pub fn on_destination_changed(&mut self) {
+        let _ = self.sm.apply(StateEvent::DestinationChanged);
+    }
+
+    pub fn on_speed_changed(&mut self, speed: f32) {
+        let speed_milli = (speed * 1000.0).round() as u32;
+        if matches!(self.sm.apply(StateEvent::SpeedChanged { speed_milli }), StepOutcome::Accepted { .. }) {
+            self.cancel_secondary(CancelReason::Disabled);
+        }
+    }
+
+    /// Reclaim any retired `PcmConsumer`s sent from the RT thread so ring buffers are always
+    /// deallocated off the audio callback.
+    pub fn reclaim_dropped(&self) {
+        while let Ok(consumer) = self.channels.drop_rx.try_recv() {
+            drop(consumer);
+        }
+    }
+
+    /// Start playing a new primary track on Deck A, cancelling any previous primary & secondary tracks.
+    #[allow(clippy::too_many_arguments)]
+    pub fn start_primary(
+        &mut self,
+        generation: u64,
+        source: BoxedAudioSource,
+        shared: Option<Arc<Shared>>,
+        start_source_ms: u64,
+        duration_ms: u64,
+        norm_gain: f32,
+        seekable: bool,
+    ) {
+        self.reclaim_dropped();
+        let src_format = AudioFormat::new(source.sample_rate().get(), source.channels().get());
+
+        // Cancel existing secondary & primary decode jobs before loading the new primary.
+        self.secondary.cancel_and_clear(shared.as_ref());
+        self.primary.cancel_and_clear(shared.as_ref());
+        self.armed_schedule = None;
+
+        let _ = self.sm.apply(StateEvent::Play { generation });
+
+        let (producer, consumer, meta) = pcm_ring(generation, self.format, self.capacity_frames);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let job = DecodeJob { generation, source, producer, target_format: self.format, cancel: cancel.clone() };
+        let _ = self.workers[self.primary_worker].submit(job);
+
+        self.primary.generation = generation;
+        self.primary.shared = shared;
+        self.primary.cancel_flag = Some(cancel);
+        self.primary.meta = Some(meta);
+        self.primary.duration_ms = duration_ms;
+        self.primary.fallback_duration_ms = duration_ms;
+        self.primary.seekable = seekable;
+
+        let _ = self.channels.cmd_tx.send(MixerCmd::LoadPrimary {
+            generation,
+            consumer,
+            source_format: src_format,
+            start_source_ms,
+            duration_ms,
+            norm_gain,
+        });
+    }
+
+    /// Stage the next track on Deck B (background decoding + bounded PCM ring buffer)
+    /// and schedule a sample-accurate transition anchored to the shared output-frame clock.
+    #[allow(clippy::too_many_arguments)]
+    pub fn stage_secondary(
+        &mut self,
+        after_generation: u64,
+        generation: u64,
+        source: BoxedAudioSource,
+        shared: Option<Arc<Shared>>,
+        fallback_duration_ms: u64,
+        norm_gain: f32,
+        explicit_schedule: Option<TransitionSchedule>,
+    ) -> bool {
+        self.reclaim_dropped();
+        if after_generation != self.primary.generation || generation == 0 {
+            self.channels.diagnostics.stale_events_rejected.fetch_add(1, Ordering::Relaxed);
+            if let Some(s) = shared
+                && self.primary.shared.as_ref().is_none_or(|p| !Arc::ptr_eq(p, &s))
+            {
+                s.cancel();
+            }
+            return false;
+        }
+
+        // Cancel any previously staged secondary track cleanly.
+        self.secondary.cancel_and_clear(self.primary.shared.as_ref());
+        self.armed_schedule = None;
+
+        if !matches!(self.sm.apply(StateEvent::BeginPrepareNext { after_gen: after_generation, next_gen: generation }), StepOutcome::Accepted { .. }) {
+            self.channels.diagnostics.stale_events_rejected.fetch_add(1, Ordering::Relaxed);
+            return false;
+        }
+
+        let src_format = AudioFormat::new(source.sample_rate().get(), source.channels().get());
+        let (producer, consumer, meta) = pcm_ring(generation, self.format, self.capacity_frames);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let secondary_worker = 1 - self.primary_worker;
+        let job = DecodeJob { generation, source, producer, target_format: self.format, cancel: cancel.clone() };
+        if self.workers[secondary_worker].submit(job).is_err() {
+            let _ = self.sm.apply(StateEvent::NextFailed { after_gen: after_generation, next_gen: generation });
+            return false;
+        }
+
+        let dur_ms = shared.as_ref().map_or(fallback_duration_ms, |s| if s.duration_ms > 0 { s.duration_ms } else { fallback_duration_ms });
+        self.secondary.generation = generation;
+        self.secondary.shared = shared;
+        self.secondary.cancel_flag = Some(cancel);
+        self.secondary.meta = Some(meta);
+        self.secondary.duration_ms = dur_ms;
+        self.secondary.fallback_duration_ms = fallback_duration_ms;
+        self.secondary.seekable = false;
+
+        let _ = self.channels.cmd_tx.send(MixerCmd::LoadSecondary {
+            generation,
+            consumer,
+            source_format: src_format,
+            start_source_ms: 0,
+            duration_ms: dur_ms,
+            norm_gain,
+        });
+
+        let _ = self.sm.apply(StateEvent::NextReady { after_gen: after_generation, next_gen: generation });
+
+        // Compute sample-accurate schedule on the shared output-frame clock.
+        let schedule = explicit_schedule.or_else(|| self.compute_default_schedule(after_generation, generation));
+        if let Some(sched) = schedule
+            && matches!(self.sm.apply(StateEvent::ArmTransition(sched)), StepOutcome::Accepted { .. })
+        {
+            self.armed_schedule = Some(sched);
+            let _ = self.channels.cmd_tx.send(MixerCmd::ArmTransition(sched));
+        }
+        true
+    }
+
+    /// Compute a development fixed-duration overlap schedule anchored to the current output clock.
+    fn compute_default_schedule(&self, out_gen: u64, in_gen: u64) -> Option<TransitionSchedule> {
+        let total_ms = self.primary.duration_ms;
+        if total_ms == 0 {
+            return None;
+        }
+        let overlap_ms = (self.config.overlap_ms as u64).min(total_ms / 3).max(250);
+        let cur_pos_ms = self.primary_source_ms();
+        let remaining_ms = total_ms.saturating_sub(cur_pos_ms);
+        if remaining_ms <= overlap_ms + 250 {
+            // Very close to end: start after small 100 ms buffer margin with available overlap.
+            let eff_overlap = remaining_ms.saturating_sub(150).min(overlap_ms);
+            if eff_overlap < 200 {
+                return None;
+            }
+            let start_frame = self.rendered_frames().saturating_add(self.format.frames_for_duration(Duration::from_millis(100)));
+            let dur_frames = self.format.frames_for_duration(Duration::from_millis(eff_overlap));
+            return Some(TransitionSchedule::new(out_gen, in_gen, start_frame, dur_frames, self.config.envelope));
+        }
+        let lead_ms = remaining_ms.saturating_sub(overlap_ms);
+        let start_frame = self.rendered_frames().saturating_add(self.format.frames_for_duration(Duration::from_millis(lead_ms)));
+        let dur_frames = self.format.frames_for_duration(Duration::from_millis(overlap_ms));
+        Some(TransitionSchedule::new(out_gen, in_gen, start_frame, dur_frames, self.config.envelope))
+    }
+
+    /// Cancel any prepared/armed/active secondary track cleanly.
+    pub fn cancel_secondary(&mut self, reason: CancelReason) {
+        self.reclaim_dropped();
+        let out_gen = self.primary.generation;
+        let in_gen = self.secondary.generation;
+        self.secondary.cancel_and_clear(self.primary.shared.as_ref());
+        self.armed_schedule = None;
+        if in_gen != 0 {
+            let _ = self.sm.apply(StateEvent::TransitionCancelled { out_gen, in_gen, reason });
+        }
+        let _ = self.channels.cmd_tx.send(MixerCmd::CancelSecondary { reason });
+    }
+
+    /// Stop all decks cleanly (e.g., user Stop or Skip).
+    pub fn stop_all(&mut self) {
+        self.reclaim_dropped();
+        let _ = self.sm.apply(StateEvent::SkipNext);
+        self.secondary.cancel_and_clear(None);
+        self.primary.cancel_and_clear(None);
+        self.armed_schedule = None;
+        let _ = self.channels.cmd_tx.send(MixerCmd::StopAll);
+    }
+
+    /// Drain events emitted by the RT `DualDeckMixer`, update `TransitionStateMachine` and
+    /// deck ownership, reclaim dropped buffers, and return high-level notices to `audio::run`.
+    pub fn poll(&mut self) -> Vec<ControllerNotice> {
+        self.reclaim_dropped();
+        let mut out = Vec::new();
+        while let Ok(ev) = self.channels.event_rx.try_recv() {
+            match ev {
+                MixerEvent::Transition(TransitionEvent::Started { out_generation, in_generation, .. }) => {
+                    if matches!(self.sm.apply(StateEvent::TransitionStarted { out_gen: out_generation, in_gen: in_generation }), StepOutcome::Accepted { .. }) {
+                        out.push(ControllerNotice::TransitionStarted { out_generation, in_generation });
+                    } else {
+                        self.channels.diagnostics.stale_events_rejected.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+                MixerEvent::Transition(TransitionEvent::Committed { out_generation, in_generation, .. }) => {
+                    match self.sm.apply(StateEvent::TransitionCommitted { out_gen: out_generation, in_gen: in_generation }) {
+                        StepOutcome::Accepted { .. } => {
+                            let stream_ms = self.secondary.shared.as_ref().map_or(0, |s| s.duration_ms);
+                            let duration_ms = if stream_ms > 0 { stream_ms } else { self.secondary.fallback_duration_ms };
+                            out.push(ControllerNotice::TransitionCommitted { generation: in_generation, duration_ms, stream_ms });
+                        }
+                        StepOutcome::DuplicateCommitRejected | StepOutcome::StaleRejected | StepOutcome::IllegalIgnored(_) | StepOutcome::NoOp(_) => {
+                            self.channels.diagnostics.stale_events_rejected.fetch_add(1, Ordering::Relaxed);
+                        }
+                    }
+                }
+                MixerEvent::Transition(TransitionEvent::Completed { out_generation, in_generation, .. }) => {
+                    if matches!(self.sm.apply(StateEvent::TransitionCompleted { out_gen: out_generation, in_gen: in_generation }), StepOutcome::Accepted { .. }) {
+                        // Rotate control-plane ownership: release old Deck A resources, promote Deck B -> Deck A.
+                        let keep = self.secondary.shared.clone();
+                        self.primary.cancel_and_clear(keep.as_ref());
+                        std::mem::swap(&mut self.primary, &mut self.secondary);
+                        self.primary.id = DeckId::A;
+                        self.secondary.id = DeckId::B;
+                        self.primary_worker = 1 - self.primary_worker;
+                        self.armed_schedule = None;
+                        out.push(ControllerNotice::TransitionCompleted { generation: in_generation });
+                    } else {
+                        self.channels.diagnostics.stale_events_rejected.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+                MixerEvent::Transition(TransitionEvent::Cancelled { out_generation, in_generation, reason, .. }) => {
+                    self.secondary.cancel_and_clear(self.primary.shared.as_ref());
+                    self.armed_schedule = None;
+                    let _ = self.sm.apply(StateEvent::TransitionCancelled { out_gen: out_generation, in_gen: in_generation, reason });
+                    out.push(ControllerNotice::TransitionCancelled { out_generation, in_generation, reason });
+                }
+                MixerEvent::DeckFinished { generation, .. } => {
+                    if generation == self.primary.generation {
+                        let failed = self.primary.shared.as_ref().is_some_and(|s| s.failure().is_some());
+                        let at_ms = self.primary_source_ms();
+                        let _ = self.sm.apply(StateEvent::EndOfStream { generation });
+                        self.primary.cancel_and_clear(self.secondary.shared.as_ref());
+                        if failed {
+                            out.push(ControllerNotice::Interrupted { generation, at_ms });
+                        } else {
+                            out.push(ControllerNotice::Finished { generation });
+                        }
+                    } else {
+                        self.channels.diagnostics.stale_events_rejected.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+                MixerEvent::DeckError { generation } => {
+                    if generation == self.primary.generation {
+                        let _ = self.sm.apply(StateEvent::EndOfStream { generation });
+                        self.primary.cancel_and_clear(None);
+                        out.push(ControllerNotice::Error { generation });
+                    } else if generation == self.secondary.generation {
+                        self.cancel_secondary(CancelReason::DeckBError);
+                    }
+                }
+            }
+        }
+        if self.config.log_diagnostics && self.last_diag_log.elapsed() >= Duration::from_secs(2) {
+            self.last_diag_log = Instant::now();
+            log::info!("{}", self.diagnostics().summary_line());
+        }
+        out
+    }
+
+    /// Cleanly shut down the mixer and join both bounded decode workers.
+    pub fn shutdown(&mut self) {
+        let _ = self.sm.apply(StateEvent::Shutdown);
+        self.secondary.cancel_and_clear(None);
+        self.primary.cancel_and_clear(None);
+        let _ = self.channels.cmd_tx.send(MixerCmd::Shutdown);
+        self.reclaim_dropped();
+        for w in &mut self.workers {
+            w.shutdown_and_join();
+        }
+        self.reclaim_dropped();
+    }
+}
+
+impl Drop for AutoMixController {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}

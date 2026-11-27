@@ -11,6 +11,7 @@ mod renderer;
 mod airplay;
 mod art;
 mod audio;
+mod automix;
 mod awake;
 mod backdrop;
 mod backend;
