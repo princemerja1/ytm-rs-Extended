@@ -1,19 +1,30 @@
 # YTM-RS Extended — Project Context (`PROJECT_CONTEXT.md`)
 
 > **Audience:** Future coding agents and human engineers starting Phase 2+. Read this file first before modifying any code.  
-> **Last Updated:** 2026-11-26 (**Phase 1 Complete** — Awaiting User Approval for Phase 2).
+> **Last Updated:** 2026-11-27 (**Phase 1.1 Complete & Verified** — Awaiting User Approval for Phase 2).
 
 ---
 
 ## 1. Repository & Git State (Verified)
 
 - **Workspace Path:** `E:\Projects\CodeLab\System_tools\ytm-rs`
-- **Upstream Repository:** `https://github.com/grapedjuice/ytm-rs.git` (`origin`)
-- **Upstream Default Branch:** `main` (unmodified)
+- **Primary Development Repository (`origin`):** `https://github.com/princemerja1/ytm-rs-Extended.git` (Project owner's fork)
+- **Upstream Reference Repository (`upstream`):** `https://github.com/grapedjuice/ytm-rs.git` (Original project)
 - **Upstream Base Version & Commit SHA:** `v0.4.0` @ `14d62b7f7b85de2ada94d39695bd819c1de299b2` (`2026-11-26 01:19:28 +0100`, *"Play on: where the music plays, this computer or speakers on the network (#333)"*)
 - **Active Local Development Branch:** `feature/intelligent-automix` (branched from `main` @ `14d62b7`)
+- **Current Local Checkpoint Commit:** `ffdcfc65281da7cab4082cfcfd2bd7969d8939ff` (*"feat(automix): establish and validate real-time dual-deck audio foundation"*)
 - **License:** `GPL-3.0-only` (`Cargo.toml` L5, `LICENSE`). Preserve all upstream copyright/attribution and verify GPL-3.0 compatibility for every new dependency and model weight.
-- **Intended Future Fork Workflow:** `origin` currently points to upstream `grapedjuice/ytm-rs.git` (no unauthorized remotes created). When the user creates a personal fork later, rename `origin` -> `upstream` (`git remote rename origin upstream`) and add the verified personal fork as `origin`. Never push without explicit user authorization.
+
+### Development Policy
+1. **Primary Fork Development:** All extended features, AutoMix capabilities, and enhancements are developed and tracked in the owner's repository (`origin`).
+2. **Upstream Reference Role:** The original repository (`upstream`) serves strictly as an upstream reference for tracking upstream fixes and changes.
+3. **Review Before Integration:** Upstream changes must be reviewed and audited before any manual rebase or cherry-pick. Never automatically merge upstream branches.
+4. **Isolated AutoMix Architecture:** All dual-deck, DSP, and AutoMix code must remain strictly isolated under `src/automix/`, minimal touch points in `src/audio.rs`, `src/backend.rs`, `src/stream.rs`, and gated behind `YTM_AUTOMIX_DEV`.
+5. **Licensing & Attribution:** Maintain full upstream attribution, original author credits, and strict `GPL-3.0-only` compliance.
+6. **Push Restrictions:**
+   - **NEVER** push directly to the upstream repository (`upstream`).
+   - **NEVER** force-push (`git push --force` or `--force-with-lease`).
+   - Push to the owner's fork (`origin`) **ONLY** after explicit user authorization.
 
 ---
 
@@ -23,22 +34,24 @@
 - **Audio Engine (`src/audio.rs`, `src/audio/{eq,limiter,spectrum,stereo,tempo}.rs`):**
   - Dedicated `"audio"` control thread polling `AudioCmd` every 10–100 ms while playing.
   - `Output` owns `rodio::mixer::Mixer` and hands its `MixerSource` via `Output.slot` into `Bridge` (`eq::Eq` -> `stereo::Stereo` -> `limiter::Limiter`) -> either local `MixerDeviceSink` (`cpal`) OR remote `destination::Stream` (AirPlay 1/2).
-  - **CRITICAL FACT FOR PHASE 1:** Today, `TrackDecoder::next()` (`src/stream.rs`, `src/opus.rs`, `src/hls.rs`) runs synchronously inside the real-time cpal callback and blocks on `StreamReader::block_at()` (`Mutex` + `Condvar::wait` on network I/O). `AudioStatus.speed` is one shared `Arc<Speed>`, `eq::Eq` is post-mixer only, and crossfade (`AudioEvent::Ending` -> UI -> `Handoff` -> `Start`) has ~100 ms+ jitter.
+  - **CRITICAL FACT FOR PHASE 1:** Upstream `TrackDecoder::next()` (`src/stream.rs`, `src/opus.rs`, `src/hls.rs`) ran synchronously inside the real-time cpal callback and blocked on `StreamReader::block_at()` (`Mutex` + `Condvar::wait` on network I/O). `AudioStatus.speed` was one shared `Arc<Speed>`, `eq::Eq` was post-mixer only, and crossfade (`AudioEvent::Ending` -> UI -> `Handoff` -> `Start`) had ~100 ms+ jitter.
   - **CRITICAL ARCHITECTURAL RULE:** Do **NOT** replace `rodio`, `cpal`, `symphonia`, `rusty-opus`, `Bridge`, or `destination`/`airplay`. Insert an isolated `DualDeckMixer` (`impl rodio::Source`) feeding `Output.mixer` upstream of `Bridge`, with off-callback decode threads + lock-free SPSC PCM ring buffers.
 - **Stream & Prefetch (`src/stream.rs`, `src/backend.rs`):**
   - `stream::Shared` buffers tracks in `64 KiB` first + `256 KiB` blocks (or HLS segments) using 4 Tokio workers on the 2-thread `"net"` runtime. Tracks `<= 40 MiB` stay fully in RAM; `> 40 MiB` use a sliding window (`BEHIND=8`, `AHEAD=40`).
-  - `Backend::prefetch` fetches only `HEAD_BLOCKS = 2` (320 KiB, ~10 s) after the playing track finishes downloading. AutoMix will need an expanded intro window (~30–45 s) once Track A finishes downloading.
+  - Added `ready_for_prefetch()` and `wait_ready_for_prefetch()` on `stream::Shared` (Defect D-05) allowing long windowed tracks to begin prefetching once $AHEAD/2 = 20\text{ blocks}$ buffer ahead.
 - **UI & Queue (`src/ui/{mod,playback,queue,responses,actions}.rs`):**
   - `ui::App` owns `Queue`, `generation`, and `app.ron` settings persistence.
-  - Use `GaplessAdvanced` (`src/ui/playback.rs` L684–L742) as the pattern for deferred queue commit on audio-clock transition (`TransitionCommitted`), keeping lyrics, media controls (`souvlaki`), Discord, and scrobbles synchronized.
+  - `active_source_ms` published from `DualDeckMixer`'s shared clock cleanly transfers position ownership to Track B upon `TransitionCommitted` (Defect D-01).
   - All user-visible UI strings must go through `tr!` in `locales/en-US/` (per `CONTRIBUTING.md`).
-- **Phase 1 Dual-Deck Infrastructure (Implemented, Behind `YTM_AUTOMIX_DEV`, Disabled by Default):**
-  - Located under `src/automix/` (`mod`, `buffer`, `clock`, `deck`, `decoder`, `mixer`, `transition`, `controller`, `diagnostics`, `tests`).
+- **Phase 1 & Phase 1.1 Dual-Deck Infrastructure (Fully Implemented & Verified):**
+  - Located under `src/automix/` (`mod`, `buffer`, `clock`, `deck`, `decoder`, `mixer`, `transition`, `controller`, `diagnostics`, `tests`, `validation_tests`).
   - Added single zero-dependency crate `rtrb = "0.4.1"` (`MIT OR Apache-2.0`) for bounded wait-free SPSC PCM ring buffers (~3.5 s / `1.34 MB` per deck).
-  - Decoupled decoding onto 2 bounded reusable worker threads (`"automix-dec-a"`, `"automix-dec-b"`) with channel normalization and 16-zero Blackman windowed-sinc resampling (44.1 <-> 48 kHz, zero drift, zero latency offset).
-  - `DualDeckMixer` (`impl rodio::Source`) feeds `Output.mixer` upstream of `Bridge` with `0` RT heap allocations, `0`-frame transition scheduling error, chunked sub-span `rtrb` reads (`1.1-4.2 µs` per 256-frame block in Release), deferred consumer drop, and deterministic underrun/stall recovery.
-  - `Shared::set_prefetch_window_secs` expands next-track prefetch to a bounded 30-45 s window when `YTM_AUTOMIX_DEV` is enabled.
-  - Test baseline: **705 passed, 0 failed, 44 ignored** (`cargo test --locked`), **0 clippy warnings** (`cargo clippy --locked --all-targets -- -D warnings`).
+  - Decoupled decoding onto 2 bounded reusable worker threads (`"automix-dec-a"`, `"automix-dec-b"`).
+  - **DSP Resampler (Defect D-07):** Redesigned with 48-zero Kaiser sinc ($\beta=9.5$, cutoff $0.955$, 256 polyphase slices) achieving $> 99.1\text{ dB}$ stopband attenuation, $> 100\text{ dB}$ imaging suppression, $< 0.03\text{ dB}$ passband ripple, $0\text{ frames}$ timing offset, and $-120.5\text{ dB}$ RMS error vs 128-zero double-precision reference.
+  - **Real-Time Safety (Defect D-03):** Verified Level RTS-1. Strictly 0 heap allocations, 0 deallocations in steady state and mid-transition, with preallocated RT-side overflow queues protecting against consumer delay.
+  - **Click-Free Cancellation (Defect D-04):** 15 ms linear ramp recovery on mid-transition skips (max step delta $< 0.0014$).
+  - **Performance:** $1.3\ \mu\text{s}$ idle ($0.03\%$ CPU), $3.6\ \mu\text{s}$ active resample ($0.07\%$ CPU), and $10.6\ \mu\text{s}$ ($0.20\%$ CPU) under 16-thread heavy contention (budget: $5333\ \mu\text{s}$).
+  - **Test Baseline:** **713 passed, 0 failed, 46 ignored** (`cargo test --locked`), **0 clippy warnings** (`cargo clippy --locked --all-targets -- -D warnings`).
 - **Existing Reusable Crates Already in `Cargo.lock`:** `rtrb 0.4.1`, `realfft 3.5.1`, `rustfft 6.4.1`, `crossbeam-channel 0.5.17`, `rodio 0.22.2`, `symphonia 0.5.5`, `rusty-opus 1.0.2`, `tokio 1.53.2`, `windows 0.62.2`.
 - **Do-Not-Touch Auth/Security Files:** `src/vault.rs`, `src/login.rs`, `src/webmusic.rs` (`Session`), `src/ytmapi.rs`, `src/turnstile.rs`, `src/lastfm.rs`, `src/listenbrainz.rs`, `src/transfer/*`, `src/proxy.rs`.
 
@@ -78,4 +91,8 @@
 | `DUAL_DECK_ENGINE.md` | Phase 1 implemented dual-deck architecture, thread/buffer ownership, clock & recovery semantics |
 | `PHASE_1_BENCHMARKS.md` | Phase 1 Release synthetic & live GUI benchmarks (disabled vs enabled, configs 1-7) |
 | `PHASE_1_MANUAL_TESTING.md` | Step-by-step manual testing guide for upstream and experimental dual-deck paths |
-| `PHASE_1_REPORT.md` | Complete structured Phase 1 execution report & Phase 2 readiness assessment |
+| `PHASE_1_REPORT.md` | Complete structured Phase 1 execution report & Phase 1.1 readiness assessment |
+| `PHASE_1_1_REPORT.md` | Comprehensive Phase 1.1 validation, defect fixes (D-01..D-08), RT audit & Phase 2 gate readiness |
+| `RESAMPLER_VALIDATION.md` | 48-zero Kaiser sinc DSP audit, spectral measurements, aliasing/imaging suppression & f64 reference comparison |
+| `REALTIME_SAFETY_AUDIT.md` | Complete audio callback path audit, delayed consumer overflow protection & RTS-1 compliance |
+| `PHASE_1_1_BENCHMARKS.md` | Release performance benchmarks (Configs A-D) across 4 CPU contention levels on Intel i9-14900HX |
