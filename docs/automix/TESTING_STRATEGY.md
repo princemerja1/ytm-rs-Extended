@@ -73,6 +73,24 @@ All core DSP, dual-deck mixing, MIR analysis, and transition planning must be te
 ### Layer 5: Manual Application & Hardware Verification
 - Full upstream regression checklist (Section 9 of Phase 0) + real YouTube Music streaming, Windows WASAPI headphone hot-plug, AirPlay speaker handoff, offline `.m4a` playback, and live coexistence test alongside VALORANT / Blender / Unreal Engine.
 
+### Layer 6: Low-End Hardware Simulation Suite (Universal Compatibility Validation)
+Because the development workstation (Intel Core i9-14900HX, 24C/32T) is substantially faster than Category A and B targets, low-end hardware characteristics must be simulated in automated test harnesses:
+1. **CPU Core & Concurrency Throttling:**
+   - Execute benchmarks and test suites constrained to 2 or 4 logical cores via thread-pool limits and CPU affinity simulation.
+   - Run under background thread contention (4, 8, and 16 worker threads saturating cores) as verified in the Phase 1.1 contention suite.
+2. **Analysis Throughput & Delay Injection:**
+   - Inject artificial processing latency or downclocked pacing in test harnesses to simulate $\approx 3–5\times$ real-time throughput.
+   - Verify that deadline management, feature prioritization, and Level 0/1 fallback trigger smoothly without blocking playback.
+3. **Strict Memory Budget Clamping:**
+   - Enforce Category A ($8–16\text{ MiB}$) and Category B ($16–32\text{ MiB}$) temporary memory ceilings using counting allocators during progressive analysis.
+   - Assert zero unbounded heap growth with track duration ($< 1\text{ MiB}$ retained features per analyzed minute).
+4. **Instruction Set & Portable Scalar Validation:**
+   - Run test suites with runtime SIMD acceleration disabled to verify that scalar and portable DSP paths produce mathematically equivalent musical features.
+   - Prohibit `target-cpu=native` in public release configurations.
+5. **Buffer Starvation & Playback Protection Verification:**
+   - Artificially drain playback ring buffers towards empty ($< 0.5\text{ s}$ headroom) to assert that analysis automatically throttles or yields.
+   - Verify that stabilizing hysteresis prevents rapid start-stop oscillation.
+
 ---
 
 ## 3. Security, Privacy & Auth Testing Rules

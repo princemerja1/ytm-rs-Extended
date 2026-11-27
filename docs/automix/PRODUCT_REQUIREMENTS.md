@@ -1,27 +1,85 @@
 # YTM-RS Extended — Product Requirements (`PRODUCT_REQUIREMENTS.md`)
 
-> **Status:** Phase 0 Baseline Specification (No AutoMix implementation started)  
+> **Status:** Phase 1.1 Complete / Global Engineering Requirements Amendment Active  
 > **Classification Legend:** Every section explicitly marks **Verified Facts** (from upstream `ytm-rs` v0.4.0 @ `14d62b7`) vs **Target Requirements / Proposed Behavior** (for YTM-RS Extended Phases 1–15).
 
 ---
 
-## 1. Product Vision & Scope
+## 1. Product Vision & Universal Hardware Mandate
 
 **Project Name:** YTM-RS Extended  
 **Upstream Foundation:** [`grapedjuice/ytm-rs`](https://github.com/grapedjuice/ytm-rs) (`GPL-3.0-only`, verified in `Cargo.toml` L5 and `LICENSE`).  
 **Primary Upcoming Feature:** **Intelligent AutoMix** — a fully automatic, local-first, DJ-style music transition engine inspired by Apple Music AutoMix.
 
-### Core Design Philosophy (Target Requirements)
-1. **Musical quality over algorithmic complexity:** A clean beat-matched or energy-matched fade is always preferable to an over-processed transition with artifacts.
-2. **Content-adaptive, never one-size-fits-all:** Never force every song pair into a fixed transition duration (unlike upstream's static 1–12 s linear crossfade) or a fixed tempo-stretch percentage.
-3. **Vocal respect:** Never unnecessarily remove, skip, or collide meaningful vocals. Vocal overlap is permitted **only** when musically compatible (harmonic alignment, phrase/call-and-response compatibility, non-clashing spectral/melodic contour).
-4. **Zero-configuration primary UX:** Fully automatic operation governed by a single **AutoMix** toggle in the UI, preserving upstream's clean native interface without unrelated UI redesigns.
-5. **Local-first & privacy-preserving:** All audio analysis, DSP, and optional local AI inference execute locally on the user's machine. Network dependency remains strictly limited to upstream's existing YouTube Music streaming/API and user-enabled integrations. No mandatory cloud AI services, no mandatory Python runtime in production, and no mandatory GPU dependency for standard playback.
-6. **Non-intrusive coexistence:** Must coexist cleanly alongside competitive gaming (e.g., VALORANT), Unreal Engine, Blender, CGI/VFX rendering, general multitasking, and battery-powered laptop operation.
+### Global Engineering Amendment: Universal Hardware Compatibility
+YTM-RS Extended is a public open-source project designed for broad real-world deployment, **not** an application designed exclusively for high-performance workstations.
+- **Development vs Minimum Hardware:** The project owner's workstation (Intel Core i9-14900HX, 16 GB RAM, RTX 4070 Laptop GPU) serves strictly as a development and high-performance benchmarking target. It is **never** the minimum requirement or architectural baseline.
+- **Universal Playback Compatibility:** Any computer capable of running upstream `ytm-rs` must remain capable of running ordinary playback in YTM-RS Extended without degradation or regressions.
+- **Adaptive Transition Selection:** If a system cannot execute an advanced transition safely, the engine automatically selects a less computationally demanding musical transition. If no safe overlap is feasible, it falls back to upstream-compatible playback. Playback reliability is mandatory; transition complexity is adaptive.
+- **GPU Independence:** The entire essential AutoMix engine operates without a dedicated GPU. Phase 2 is 100% CPU-based. Future GPU acceleration will be strictly optional.
+
+### Hardware Validation Categories
+1. **Category A — Resource-Constrained Systems:**
+   - *Targets:* Older dual-core or quad-core CPUs, ~4 GB RAM, integrated graphics, no AVX2 requirement, limited memory headroom.
+   - *Target Capabilities:* Ordinary playback, lightweight native musical analysis, energy/silence-aware transitions, preliminary tempo estimation, beat/harmonic transitions where resources permit, automatic throttling, and safe fallback.
+2. **Category B — Mainstream Systems:**
+   - *Targets:* 4 to 8 CPU cores, ~8–16 GB RAM, integrated or dedicated graphics.
+   - *Target Capabilities:* Full native musical analysis, beat and phrase alignment, harmonic compatibility, dynamic EQ, adaptive tempo correction, lightweight vocal-aware analysis, advanced transitions when feasible.
+3. **Category C — High-Performance Systems:**
+   - *Targets:* 8+ CPU cores, $\ge 16\text{ GB}$ RAM, optional dedicated GPU.
+   - *Target Capabilities:* Full native musical analysis, high-resolution selective analysis, advanced melodic and vocal compatibility, selective AI-assisted stem processing in future phases, complex transition planning.
+
+*Note:* Categories are engineering validation targets. Processing levels are determined dynamically via runtime capability and deadline monitoring, never hard-coded solely by CPU core count, RAM size, or GPU model.
 
 ---
 
-## 2. Functional Requirements (Phases 1–15 Target Capabilities)
+## 2. Internal Adaptive Processing Architecture (Levels 0–4)
+
+The AutoMix engine employs a unified, internally adaptive processing hierarchy:
+- **Level 0 — Upstream-Compatible Fallback:** Standard gapless or fixed-duration linear crossfade with zero additional analysis overhead. Used during critical system contention, thermal throttling, or when analysis cannot meet deadlines.
+- **Level 1 — Essential Native AutoMix:** Silence detection, energy tracking, short-term loudness, lightweight spectral centroid, preliminary tempo candidates, and low-cost transition strategies (energy drop, cut, filter-out).
+- **Level 2 — Intelligent Native AutoMix:** Beat-grid and downbeat alignment, phrase detection, harmonic key compatibility, dynamic EQ automation, bass swapping, and adaptive tempo correction.
+- **Level 3 — Advanced Musical Intelligence:** Higher-resolution selective spectral analysis, detailed melodic/chord contour compatibility, vocal activity envelope detection, and complex vocal-to-instrumental or vocal-to-vocal transitions.
+- **Level 4 — Optional AI Assistance (Future Phases):** Selective transition-window stem separation (vocals/drums/bass/other), advanced vocal isolation, and stem-aware mixing. Strictly optional; never a prerequisite for core AutoMix.
+
+*Phase 2 Implementation Scope:* Implement the native analysis foundations (Levels 1–2) and the resource-budget interfaces necessary to support progressive, adaptive execution. Expose one simple **AutoMix toggle** in the UI, not complex DJ parameters.
+
+---
+
+## 3. Capability-Based Scheduling & Playback Protection
+
+1. **Measured Workload Scheduling:** Rather than assuming static hardware capabilities, scheduling decisions adapt dynamically based on:
+   - Observed analysis throughput (audio duration analyzed per real-world second).
+   - Playback ring buffer occupancy and buffer underrun telemetry.
+   - Remaining preparation time before transition deadline ($T_{\text{transition}} - T_{\text{current}}$).
+   - Available system memory and CPU contention.
+   - Low-overhead telemetry and infrequent polling to prevent monitoring overhead.
+2. **Progressive Analysis Pipeline:** Features are extracted in strict priority order:
+   $$\text{Silence/Energy} \to \text{RMS/Peak} \to \text{Frequency Bands} \to \text{Onsets} \to \text{Tempo Candidates} \to \text{Chroma/Key} \to \text{High-Res}$$
+   Partial results are published incrementally. Missing features are explicitly flagged (never represented as valid $0.0$ values).
+3. **Adaptive Analysis Windows & Resolution:**
+   - Candidate sample rates: 16 kHz, 22.05 kHz, 24 kHz (independent of 48 kHz playback output).
+   - Analysis windows: 15–30 s (resource-constrained), 30–45 s (standard), 45–60 s (extended contextual).
+4. **Memory Optimization:**
+   - Temporary analysis budgets: 8–16 MiB (Category A), 16–32 MiB (Category B), 32–64 MiB (Category C).
+   - Streaming PCM analysis using preallocated reusable scratch buffers.
+   - Compact feature structs retaining $< 1\text{ MiB}$ of feature data per analyzed minute.
+5. **Single Background Analysis Worker:** Exactly one background analysis worker thread by default across all hardware categories. Bounded chunks with cooperative yielding and cancellation.
+6. **Playback Protection & Hysteresis:** If playback ring buffer occupancy drops into critical low-water territory, analysis is instantly throttled or paused. Resumes only after buffer health recovers with stabilizing hysteresis.
+
+---
+
+## 4. Cross-Platform & CPU Instruction Compatibility
+
+- **Supported Platforms:** Preserve upstream-supported platforms including Windows, Linux, and macOS across x86-64 and ARM64 architectures.
+- **No Mandatory Vector Extensions:** No global requirement for AVX, AVX2, AVX-512, AVX-VNNI, or FMA.
+- **Runtime CPU Detection:** Use runtime feature detection (`is_x86_feature_detected!`, etc.) for optional SIMD acceleration with portable scalar fallbacks.
+- **Distribution Builds:** Public release binaries must never be built with `target-cpu=native`. Minimum CPU instruction sets must match upstream defaults.
+- **Platform Abstractions:** Platform-specific resource monitoring (e.g. Windows PDH or Linux `/proc`) must reside behind isolated traits with portable, graceful fallbacks.
+
+---
+
+## 5. Functional Requirements (Phases 1–15 Target Capabilities)
 
 ### 2.1 Musical Intelligence & Analysis
 - **FR-01 Beat & BPM Detection:** Automatically estimate global and local tempo (BPM), tempo stability, and beat timestamps on transition-relevant regions (outro of outgoing track A, intro of incoming track B), handling half-time / double-time ambiguity.
@@ -54,26 +112,31 @@
 
 ---
 
-## 3. Non-Functional & Performance Requirements (Provisional Targets)
-
-> **Classification:** Provisional Engineering Targets (to be validated and refined with real measurements in Phases 1–15; NOT guaranteed claims).
-
-| Metric | Provisional Target | Notes |
-|---|---|---|
-| Steady-state additional CPU (normal playback, AutoMix enabled) | <= 1–2 percentage points over baseline | Measured in Release build during non-transition playback |
-| Steady-state additional RAM | ~30–80 MB | Bounded decoded ring buffers + analysis state |
-| Real-time audio callback discipline | **Zero** AI inference, **zero** network I/O, **zero** blocking DB/disk I/O, **zero** unbounded heap allocations, **zero** `Condvar::wait` | Decode and analysis offloaded from cpal callback |
-| GPU utilization during gaming / 3D rendering | **Zero** unnecessary GPU inference | Resource manager detects GPU load / battery / foreground high-load apps and restricts to Tier 1/2 CPU or skips Tier 3 |
-| AutoMix disabled overhead | **Zero** background analysis threads/tasks and **zero** extra DSP CPU | Clean bypass path |
-| Bounded concurrency & storage | Bounded worker pools, bounded ring buffers, bounded SQLite/cache storage | Automatic cancellation when queue changes or track is skipped |
-| Audio reliability | Zero avoidable dropouts; basic playback reliability always outranks advanced transition quality | Automatic timeout/fallback to simpler tier if preparation misses deadline |
-| Platform compatibility | Primary development & optimization target: Windows 11 x64; preserve upstream Linux and macOS compatibility wherever practical | No Windows-only core DSP logic; platform-specific resource/GPU probes behind `cfg` traits |
-| Licensing & attribution | Fully compatible with upstream `GPL-3.0-only` (`LICENSE`); preserve all upstream attribution and copyright notices | Verify license compatibility of every crate and ML model weight before adoption |
-
 ---
 
-## 4. Explicit Non-Goals for Phase 0
+## 6. Non-Functional & Performance Targets (Hardware Category Aware)
 
-- No AutoMix audio mixing, beat detection, AI inference, or UI changes are implemented in Phase 0.
-- No new production crates, ML frameworks, CUDA toolkits, or model weights are added in Phase 0.
-- No changes to upstream authentication (`vault.rs`, `login.rs`, `webmusic.rs`, `ytmapi.rs`), streaming access logic, or `Cargo.lock` dependencies.
+> **Classification:** Category-Aware Engineering Targets (validated and refined with real measurements; NOT static workstation minimums).
+
+### 6.1 Analysis Throughput Targets (Decoded PCM)
+- **Category A (Resource-Constrained Profile):** $\approx 3–5\times$ real-time or better.
+- **Category B (Mainstream Profile):** $\approx 10\times$ real-time or better.
+- **Category C (High-Performance Profile):** $\approx 20\times$ real-time or better.
+
+*Evaluation Principle:* Slower analysis throughput is completely acceptable if it meets the transition deadline without disrupting playback. Musical accuracy and playback reliability always take precedence over benchmark throughput.
+
+### 6.2 Non-Functional Requirements Table
+
+| Metric | Target Specification | Enforcement Mechanism |
+|---|---|---|
+| **Ordinary Playback Overhead** | $0.0\text{ dB}$ audio alteration; $\le 0.05\%$ extra CPU | Exact upstream passthrough when single-deck active |
+| **Real-Time Audio Callback Discipline** | **Zero** heap allocations, **zero** deallocations, **zero** blocking locks, **zero** analysis work, **zero** I/O | Level RTS-1 compliance; all analysis offloaded to single background worker |
+| **Analysis Memory Footprint** | $8–16\text{ MiB}$ (Cat A), $16–32\text{ MiB}$ (Cat B), $32–64\text{ MiB}$ (Cat C) | Preallocated streaming scratch buffers; $< 1\text{ MiB}$ retained features per analyzed minute |
+| **Thread Model** | Exactly **1** background analysis worker by default | Cooperative yielding; no thread explosion based on CPU core count |
+| **GPU Independence** | **Zero** mandatory GPU runtime, drivers, or model weights | Phase 2 is 100% CPU-based; future GPU components strictly optional |
+| **Playback Reliability** | 100% uninterrupted audio playback | Automatic throttling/pausing of analysis when playback ring buffer drops below low-water mark |
+| **Deadline Miss Behavior** | Graceful degradation to lower tier or upstream crossfade | Partial feature publication; missing features explicitly marked; zero playback blocking |
+| **AutoMix Disabled Overhead** | Exactly **0** background worker threads; **0** extra CPU | Immediate worker shutdown and buffer release upon AutoMix disable |
+| **Platform Portability** | Preserves Windows, Linux, and macOS across x86-64 and ARM64 | No Windows-only APIs in core DSP/analysis; portable fallback implementations |
+| **CPU Instruction Sets** | Runs on baseline x86-64 / ARM64 without requiring AVX2/FMA | Runtime CPU feature detection for optional SIMD; no `target-cpu=native` for public releases |
+| **Licensing Compliance** | Fully compatible with upstream `GPL-3.0-only` (`LICENSE`) | Strict license audit for all crates and models; preserve all original copyright notices |

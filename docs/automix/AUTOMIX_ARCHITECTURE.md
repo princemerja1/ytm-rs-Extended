@@ -34,10 +34,11 @@ flowchart TB
         Cache["17. Persistent Analysis Cache (SQLite)"]
     end
 
-    subgraph Analysis["Offline / Lookahead Analysis Pipeline (Bounded Worker Threads)"]
-        T1["Tier 1: Native DSP<br/>4. Musical Feature Analyzer<br/>6. Beat-Grid & Downbeat<br/>7. Harmonic Compatibility"]
-        T2["Tier 2: Lightweight Local AI<br/>5. Vocal Activity Analyzer<br/>8. Musical Structure Analyzer<br/>13. Local AI Inference Engine (ORT)"]
-        T3["Tier 3: Selective Advanced AI<br/>14. Selective Stem Separation<br/>(Transition Window Only)"]
+    subgraph Analysis["Offline / Lookahead Progressive Analysis Pipeline (Single Bounded Worker)"]
+        L1["Level 1: Essential Native<br/>4. Energy & Silence Analyzer<br/>6. Preliminary Tempo Estimator"]
+        L2["Level 2: Intelligent Native<br/>6. Beat-Grid & Downbeat<br/>7. Harmonic Compatibility<br/>8. Structure & Phrasing"]
+        L3["Level 3: Advanced Intelligence<br/>5. Vocal Activity Analyzer<br/>Selective High-Res Melodic Analysis"]
+        L4["Level 4: Optional AI Assistance<br/>14. Selective Stem Separation<br/>(Transition Window Only, Optional GPU)"]
         Planner["9. Transition Candidate Generator<br/>10. Transition Quality Evaluator"]
     end
 
@@ -60,13 +61,12 @@ flowchart TB
     Adapter <--> SM
     Adapter --> Scheduler
     ResMgr --> Scheduler
-    ResMgr --> T2
-    ResMgr --> T3
     Scheduler <--> Cache
-    Scheduler --> T1 --> T2 --> T3
-    T1 --> Planner
-    T2 --> Planner
-    T3 --> Planner
+    Scheduler --> L1 --> L2 --> L3 --> L4
+    L1 --> Planner
+    L2 --> Planner
+    L3 --> Planner
+    L4 --> Planner
     Planner --> Adapter
     Adapter --> DecA
     Adapter --> DecB
@@ -76,12 +76,38 @@ flowchart TB
     Clock --> Mixer
     DSP --> Mixer
     Mixer --> Bridge --> Sinks
+    Mixer -. "Lock-free Telemetry & Underrun Guard" .-> ResMgr
     Mixer -. "Lock-free Telemetry" .-> DiagUI
 ```
 
 ---
 
-## 3. Mapping the 20 Conceptual Subsystems
+## 3. Five-Tier Adaptive Processing Hierarchy (Levels 0–4)
+
+To guarantee universal hardware compatibility across resource-constrained laptops, mainstream PCs, and high-performance workstations, AutoMix employs an internally selectable 5-level adaptive processing hierarchy:
+
+| Level | Name | Target Capabilities | Hardware Fit | Memory Budget | Fallback Trigger |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **Level 0** | **Upstream Fallback** | Standard gapless or fixed-duration linear crossfade | Any system running upstream `ytm-rs` | $0\text{ MiB}$ extra | Critical CPU contention, buffer underrun threat, or missed deadline |
+| **Level 1** | **Essential Native** | Silence detection, energy contour, RMS/peak tracking, preliminary tempo, energy drop/cut | Category A (Older dual/quad core, ~4 GB RAM) | $8–16\text{ MiB}$ | Incompatible tempo/key or analysis deadline approaching |
+| **Level 2** | **Intelligent Native** | Beat-grid alignment, downbeat tracking, phrase detection, harmonic key compatibility, dynamic EQ, bass swapping | Category B (Mainstream 4–8 cores, 8–16 GB RAM) | $16–32\text{ MiB}$ | Complex vocal clash or low musical confidence |
+| **Level 3** | **Advanced Musical Intelligence** | High-resolution spectral analysis, detailed melodic contour, vocal activity envelope detection | Category C (High-performance 8+ cores, $\ge 16\text{ GB}$ RAM) | $32–64\text{ MiB}$ | Resource pressure or thermal throttling |
+| **Level 4** | **Optional AI Assistance** | Selective transition-window stem separation, advanced vocal isolation, stem mixing | Category C with optional GPU acceleration | Dynamic / Bounded | Lack of compatible GPU/NPU or high memory contention |
+
+---
+
+## 4. Progressive Analysis & Capability-Based Scheduling
+
+1. **Single Background Analysis Worker (`automix-analysis`):** Exactly one dedicated background worker thread by default. Prevents thread pool proliferation, thread thrashing, and core starvation on low-end dual-core or quad-core systems.
+2. **Progressive Feature Extraction Pipeline:**
+   $$\text{Silence/Energy} \xrightarrow{\text{Level 1}} \text{RMS/Peak} \xrightarrow{\text{Level 1}} \text{Onsets/BPM} \xrightarrow{\text{Level 2}} \text{Beats/Phrases} \xrightarrow{\text{Level 2}} \text{Chroma/Key} \xrightarrow{\text{Level 3}} \text{Vocals/Melody}$$
+   Each feature group publishes incrementally. If a transition deadline arrives before Level 3 completes, transition planning executes using valid Level 1–2 features rather than aborting.
+3. **Playback Protection Throttling:** The real-time playback callback writes lock-free buffer occupancy metrics to `AutoMixDiagnostics`. If buffer headroom falls below a safety threshold ($< 1.0\text{ s}$ of audio), the analysis worker yields cooperatively or pauses until buffer health recovers.
+4. **Adaptive Analysis Windows:** 15–30 s for Category A, 30–45 s for Category B, and 45–60 s for Category C, evaluated on downsampled PCM (16 kHz, 22.05 kHz, or 24 kHz) using preallocated scratch buffers.
+
+---
+
+## 5. Mapping the 20 Conceptual Subsystems
 
 | # | Conceptual Subsystem | Proposed Module Location | Core Responsibility |
 |---|---|---|---|

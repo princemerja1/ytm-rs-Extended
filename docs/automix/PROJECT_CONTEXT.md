@@ -57,9 +57,15 @@
 
 ---
 
-## 3. Target Environment & Build Quirks (Verified)
+## 3. Target Environment & Universal Hardware Policy
 
-- **Workstation:** Windows 11 x64 (`26300`), Intel Core i9-14900HX (24C/32T, AVX2/AVX-VNNI/FMA), 16 GiB RAM, RTX 4070 Laptop GPU (8 GB, driver `621.14`, CUDA 11.8 installed).
+- **Development Platform (Not Minimum Baseline):** Windows 11 x64 (`26300`), Intel Core i9-14900HX (24C/32T, AVX2/AVX-VNNI/FMA), 16 GiB RAM, RTX 4070 Laptop GPU (8 GB, driver `621.14`). Used strictly for development, compilation, and high-contention stress testing.
+- **Universal Hardware Compatibility Mandate:** YTM-RS Extended is a public open-source project. Ordinary playback and meaningful AutoMix must run on resource-constrained systems without requiring high-end CPUs, AVX2, or dedicated GPUs.
+- **Hardware Validation Categories:**
+  - *Category A (Resource-Constrained):* Older dual/quad-core CPUs, ~4 GB RAM, integrated graphics, baseline x86-64/ARM64 without AVX2. Runs Level 1 essential AutoMix with adaptive throttling ($3–5\times$ real-time throughput target, $8–16\text{ MiB}$ analysis budget).
+  - *Category B (Mainstream):* 4–8 CPU cores, 8–16 GB RAM. Runs Level 2 intelligent AutoMix ($10\times$ real-time throughput target, $16–32\text{ MiB}$ analysis budget).
+  - *Category C (High-Performance):* 8+ CPU cores, $\ge 16\text{ GB}$ RAM, optional GPU. Runs Level 3 advanced musical intelligence ($20\times$ real-time throughput target, $32–64\text{ MiB}$ analysis budget).
+- **GPU Independence:** Phase 2 musical analysis is 100% CPU-based. No CUDA, DirectML, ONNX Runtime, or AI model dependencies in Phase 2.
 - **Toolchain Path Workaround:** `%USERPROFILE%\.cargo\bin` shims are currently absent; prepend `%USERPROFILE%\.rustup\toolchains\stable-x86_64-pc-windows-msvc\bin` (`rustc 1.97.0`, LLVM `22.1.6`) in PowerShell sessions.
 - **Release Build Quirk (`rustc 1.97.0` / LLVM `22.1.6`):** Unmodified `cargo build --release --locked` (`lto="fat"`, `codegen-units=1`) crashed with `0xc0000005` / stalled >12 min in `cgu.0`; `lto="thin"` with `codegen-units=1` also crashed with `0xc0000005`. Use `CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 cargo build --release --locked` locally until toolchain is updated or verified. Do NOT edit `Cargo.toml`'s release profile without user approval.
 - **CI Checks Required Before Every PR/Phase Completion:**
