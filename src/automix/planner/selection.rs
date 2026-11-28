@@ -23,28 +23,19 @@ impl CandidateSelector {
             return None;
         }
 
-        // 3. Sort descending by composite overall score
+        // 3. Deterministic sort descending by composite overall score, breaking ties by higher confidence
         candidates.sort_by(|a, b| {
             b.scores
                 .overall_score
                 .partial_cmp(&a.scores.overall_score)
                 .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| {
+                    b.scores
+                        .confidence
+                        .partial_cmp(&a.scores.confidence)
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                })
         });
-
-        // 4. Deterministic tie-breaking: if top two candidates have nearly identical scores (delta < 0.02),
-        // if one has high tempo drift (> 0.35 beats), prefer the shorter/simpler style to avoid audible drift.
-        // Otherwise, prefer the richer musical blend.
-        if candidates.len() >= 2 {
-            let score_top = candidates[0].scores.overall_score;
-            let score_second = candidates[1].scores.overall_score;
-
-            if (score_top - score_second).abs() < 0.02
-                && candidates[0].alignment.cumulative_drift_beats > 0.35
-                && candidates[1].duration_secs < candidates[0].duration_secs
-            {
-                return Some(candidates.remove(1));
-            }
-        }
 
         candidates.into_iter().next()
     }

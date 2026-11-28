@@ -36,30 +36,45 @@ impl VocalPhraseDetector {
         let mut i = 0;
 
         let min_phrase_frames = (0.35 / hop_duration_secs.max(1e-3)).round().max(2.0) as usize; // >= 350 ms
+        let max_ambig_bridge = (0.30 / hop_duration_secs.max(1e-3)).round().max(2.0) as usize; // <= 300 ms breath/consonant gap
         let decay_tail_secs = 0.25f32; // Default 250 ms conservative reverb decay margin
 
         while i < n {
             if frames[i].state.is_vocal() {
                 let start_idx = i;
+                let mut last_vocal_idx = i;
                 let mut pitch_sum = 0.0f32;
                 let mut pitch_count = 0usize;
                 let mut center_count = 0usize;
                 let mut conf_sum = 0.0f32;
+                let mut ambig_run = 0usize;
 
-                while i < n && (frames[i].state.is_vocal() || matches!(frames[i].state, crate::automix::analysis::vocals::activity::VocalActivityState::Ambiguous)) {
-                    if frames[i].pitch_hz > 0.0 {
-                        pitch_sum += frames[i].pitch_hz;
-                        pitch_count += 1;
+                while i < n {
+                    if frames[i].state.is_vocal() {
+                        last_vocal_idx = i;
+                        ambig_run = 0;
+                        if frames[i].pitch_hz > 0.0 {
+                            pitch_sum += frames[i].pitch_hz;
+                            pitch_count += 1;
+                        }
+                        if frames[i].is_center_prominent {
+                            center_count += 1;
+                        }
+                        conf_sum += frames[i].confidence;
+                        i += 1;
+                    } else if matches!(frames[i].state, crate::automix::analysis::vocals::activity::VocalActivityState::Ambiguous)
+                        && ambig_run < max_ambig_bridge
+                    {
+                        ambig_run += 1;
+                        i += 1;
+                    } else {
+                        break;
                     }
-                    if frames[i].is_center_prominent {
-                        center_count += 1;
-                    }
-                    conf_sum += frames[i].confidence;
-                    i += 1;
                 }
 
-                let end_idx = i.saturating_sub(1);
-                let span = i - start_idx;
+                // Trim trailing ambiguous frames so phrase ends cleanly on the last confirmed vocal frame!
+                let end_idx = last_vocal_idx;
+                let span = end_idx.saturating_sub(start_idx) + 1;
 
                 if span >= min_phrase_frames {
                     let start_time = frames[start_idx].timestamp_secs;

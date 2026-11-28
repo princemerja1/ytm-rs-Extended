@@ -46,14 +46,18 @@ pub struct TransitionPlan {
 #### `AlignmentMetrics`
 ```rust
 pub struct AlignmentMetrics {
-    pub beat_phase_error_secs: f32,
-    pub downbeat_error_secs: f32,
-    pub cumulative_drift_beats: f32,
+    pub beat_phase_error_secs: f32,   // Phase 6.2: signed circular beat phase error
+    pub downbeat_error_secs: f32,     // Phase 6.2: signed circular downbeat phase error
+    pub cumulative_drift_beats: f32,  // Phase 6.2: octave-aware native-tempo drift
     pub tempo_ratio: f32,
-    pub bpm_delta: f32,
+    pub bpm_delta: f32,               // Phase 6.2: octave-normalized BPM delta
     pub meter_compatible: bool,
+    pub rhythm_confidence: f32,       // Phase 6.2: coverage-weighted rhythm confidence [0.0, 1.0]
 }
 ```
+
+#### `VocalRegime`
+- `InstrumentalToInstrumental`, `VocalToInstrumental`, `InstrumentalToVocal`, `VocalToVocal`, and **`Ambiguous`** (Phase 6.2: emitted on uncovered windows or uncertain vocal evidence).
 
 #### `TransitionScoreDecomposition`
 ```rust

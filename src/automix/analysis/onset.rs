@@ -49,6 +49,7 @@ impl Default for OnsetDetectorConfig {
 pub struct OnsetDetector {
     config: OnsetDetectorConfig,
     hop_duration_secs: f32,
+    time_offset_secs: f32,
     envelope: Vec<f32>,
     transients: Vec<Transient>,
     prev_hfc: f32,
@@ -59,10 +60,15 @@ impl OnsetDetector {
         Self {
             config,
             hop_duration_secs,
+            time_offset_secs: 0.0,
             envelope: Vec::with_capacity(2048),
             transients: Vec::with_capacity(256),
             prev_hfc: 0.0,
         }
+    }
+
+    pub fn set_time_offset(&mut self, offset_secs: f32) {
+        self.time_offset_secs = offset_secs.max(0.0);
     }
 
     pub fn envelope(&self) -> &[f32] {
@@ -82,9 +88,7 @@ impl OnsetDetector {
     /// Feed a frame's spectral features into the onset novelty function.
     /// Returns the combined instantaneous onset novelty value.
     pub fn feed_frame(&mut self, features: &SpectralFeatures) -> f32 {
-        let flux = features.spectral_flux;
-
-        // Half-wave rectified derivative of HFC
+        // Half-wave rectified derivative of normalized HFC
         let hfc_diff = if features.high_frequency_content > self.prev_hfc {
             features.high_frequency_content - self.prev_hfc
         } else {
@@ -92,10 +96,21 @@ impl OnsetDetector {
         };
         self.prev_hfc = features.high_frequency_content;
 
-        // Combined novelty with normalization
-        let w_flux = self.config.flux_weight;
-        let w_hfc = 1.0 - w_flux;
-        let novelty = w_flux * flux + w_hfc * hfc_diff;
+        // Multi-band log-compressed flux prevents hi-hats/sibilants from drowning kicks & snares.
+        // Normalize contributions by approximate band bin count (~10 low bins vs ~105 mid bins vs
+        // ~513 full-spectrum bins) so kick fundamentals and snares outweigh 16th-note hi-hat noise.
+        let novelty = if features.log_spectral_flux > 0.0 || features.low_band_flux > 0.0 || features.mid_band_flux > 0.0 {
+            let low_norm = features.low_band_flux * 0.55;
+            let mid_norm = features.mid_band_flux * 0.035;
+            let full_norm = features.log_spectral_flux * 0.005;
+            let hfc_norm = (1.0 + hfc_diff).ln() * 0.08;
+            low_norm + mid_norm + full_norm + hfc_norm
+        } else {
+            // Backwards-compatible fallback for synthetic SpectralFeatures populating only spectral_flux/HFC
+            let w_flux = self.config.flux_weight;
+            let w_hfc = 1.0 - w_flux;
+            w_flux * features.spectral_flux + w_hfc * (1.0 + hfc_diff).ln()
+        };
 
         self.envelope.push(novelty);
         novelty
@@ -146,7 +161,7 @@ impl OnsetDetector {
                     let sharpness = (rise / (val + 1e-6)).clamp(0.0, 1.0);
 
                     self.transients.push(Transient {
-                        timestamp_secs: i as f32 * self.hop_duration_secs,
+                        timestamp_secs: self.time_offset_secs + i as f32 * self.hop_duration_secs,
                         frame_index: i,
                         strength,
                         sharpness,

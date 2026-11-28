@@ -1,7 +1,7 @@
 # YTM-RS Extended — Project Context (`PROJECT_CONTEXT.md`)
 
 > **Audience:** Future coding agents and human engineers starting Phase 7+. Read this file first before modifying any code.  
-> **Last Updated:** 2026-11-28 (**Phase 6 Complete & Verified** — Awaiting User Approval for Phase 7).
+> **Last Updated:** 2026-11-28 (**Phase 6.2 Complete & Automated Gates Verified** — Awaiting User Listening Re-Test Before Phase 7).
 
 ---
 
@@ -12,8 +12,8 @@
 - **Upstream Reference Repository (`upstream`):** `https://github.com/grapedjuice/ytm-rs.git` (Original project)
 - **Upstream Base Version & Commit SHA:** `v0.4.0` @ `14d62b7f7b85de2ada94d39695bd819c1de299b2` (`2026-11-26 01:19:28 +0100`, *"Play on: where the music plays, this computer or speakers on the network (#333)"*)
 - **Active Local Development Branch:** `feature/intelligent-automix` (branched from `main` @ `14d62b7`)
-- **Current Local Checkpoint Commit:** `feature/intelligent-automix` (*Phase 6 intelligent transition candidate generation, musical scoring & adaptive planning complete*)
-- **Historical Foundation Checkpoints:** `ffdcfc65281da7cab4082cfcfd2bd7969d8939ff` (Phase 1.1 real-time dual-deck foundation), `93314fe` (Phase 2 feature extraction implementation), `b4bf2b9` (Phase 2.1 calibrated benchmarks & edge cases), `3e2e621` (Phase 3 rhythm intelligence implementation), `febceb8` (Phase 3 verification & roadmap checkpoint), `260b01f` / `ce6b261` (Phase 4 native vocal and structure intelligence complete), `31c056b` (Phase 5 native harmonic, melodic and energy intelligence complete).
+- **Current Local Checkpoint Commit:** `feature/intelligent-automix` (*Phase 6.2 real-world musical intelligence accuracy, transition timing, vocal awareness, local harmonic compatibility & planner refinement complete*)
+- **Historical Foundation Checkpoints:** `ffdcfc65281da7cab4082cfcfd2bd7969d8939ff` (Phase 1.1), `93314fe` (Phase 2), `b4bf2b9` (Phase 2.1), `3e2e621` (Phase 3), `febceb8` (Phase 3 verification), `260b01f` / `ce6b261` (Phase 4), `31c056b` (Phase 5), `71062a1` (Phase 6), `6db8ab9` (Phase 6.1), `4364001` (Phase 6.1-B/C).
 - **License:** `GPL-3.0-only` (`Cargo.toml` L5, `LICENSE`). Preserve all upstream copyright/attribution and verify GPL-3.0 compatibility for every new dependency and model weight.
 
 ### Development Policy
@@ -79,7 +79,10 @@
     - Normalized base scoring weights to strictly sum to 1.000 ($0.24, 0.18, 0.18, 0.15, 0.10, 0.05, 0.05, 0.05$).
     - Reconciled vocal overlap bounds ($\le 2.0\text{ s}$ compatible, $\le 4.0\text{ s}$ max blend) and clarified `GaplessHandoff` as instantaneous cut ($\le 10\text{ ms}$ micro-ramp).
     - Established 3 listening modes (A, B, C), PowerShell launcher (`scripts/automix-listening-test.ps1`), live resource monitor (`scripts/monitor-automix-resources.ps1`), and 32-transition test matrix.
-  - **Test Baseline:** **776 passed, 0 failed, 48 ignored** (`cargo test --locked`), **0 clippy warnings** (`cargo clippy --locked --all-targets -- -D warnings`).
+  - **Phase 6.2 Real-World Musical Intelligence Accuracy & Planner Refinement (Implemented & Automated Gates Verified; Awaiting User Re-Test):**
+    - Repaired all 7 root-cause defects behind the 5 failed listening criteria on `4364001` (transition timing, vocal entry, vocal exit, beat alignment, harmonic compatibility): enabled live STFT vocal formants in `AnalysisWorker`, bounded `Ambiguous` phrase bridging ($\le 300\text{ ms}$) + sustained `first_main_entry` ($\ge 1.5\text{ s}$), replaced quadratic HFC + unnormalized log flux + truncated ACF lag horizon + steep Gaussian tactus prior, fixed signed circular beat phase & beat-snapped triggers (`out_start = a_beat - b_first_beat`), replaced `[0..240s]` full-start feeder with role-scoped `Incoming`/`Outgoing` 30–60 s windows + `source_offset_secs` + non-clamping `FeatureTimeline`, added 4×-decimated bass FFT (`~5.38 Hz/bin`) + window-scoped envelope-weighted local harmony (85% local / 15% global), removed artificial 3–8 s bias / 1.00 s floor, instituted same-feature-set `reevaluate_plan` + hysteresis (`+0.04`) + active protection, hardened early EOS in `DualDeckMixer`, separated `both_decks_pcm_frames` from true post-gain `both_decks_audible_frames`, and added `--automix-preview` offline real-music WAV/JSON/MD preview harness (`src/automix/preview.rs`).
+    - Verified Release throughput: **`43.25×–80.20×` RT**, planner latency **`513.33 µs/plan`**, Release binary `48.00 MiB`, Profile H disabled `0.00 ms` / `0.00 KiB`.
+  - **Test Baseline:** **789 passed, 0 failed, 48 ignored** (`cargo test --locked`), **0 clippy warnings** (`cargo clippy --locked --all-targets -- -D warnings`).
 - **Existing Reusable Crates Already in `Cargo.lock`:** `rtrb 0.4.1`, `realfft 3.5.1`, `rustfft 6.4.1`, `crossbeam-channel 0.5.17`, `rodio 0.22.2`, `symphonia 0.5.5`, `rusty-opus 1.0.2`, `tokio 1.53.2`, `windows 0.62.2`.
 - **Do-Not-Touch Auth/Security Files:** `src/vault.rs`, `src/login.rs`, `src/webmusic.rs` (`Session`), `src/ytmapi.rs`, `src/turnstile.rs`, `src/lastfm.rs`, `src/listenbrainz.rs`, `src/transfer/*`, `src/proxy.rs`.
 
@@ -164,3 +167,14 @@
 | `PHASE_6_1_REPORT.md` | Complete structured Phase 6.1 integration audit, defect fixes, and validation report |
 | `PHASE_6_1_B_BLEND_FAILURE_AUDIT.md` | Phase 6.1-B root-cause audit of live audible blend failure, early EOS fix, and Mode B verification |
 | `PHASE_6_1_C_TRANSITION_SELECTION_AUDIT.md` | Phase 6.1-C root-cause audit of scoring inversion, candidate duration cleanup, and plan replacement stability |
+| `PHASE_6_2_REPORT.md` | Complete Phase 6.2 execution report, root-cause fixes, verification gates, and Phase 7 hold boundary |
+| `MUSICAL_INTELLIGENCE_ACCURACY_AUDIT.md` | Source-backed root-cause audit of the 5 failed real-world listening criteria on `4364001` |
+| `RHYTHM_ACCURACY_VALIDATION.md` | Phase 6.2 multi-band onset, 4× ACF horizon, super-Gaussian prior, signed beat phase & snapping validation |
+| `VOCAL_ACCURACY_VALIDATION.md` | Phase 6.2 live production formants, bounded phrase gaps, `first_main_entry` & gain-weighted vocal scoring |
+| `STRUCTURAL_ACCURACY_VALIDATION.md` | Phase 6.2 role-scoped outro/intro feeder, `source_offset_secs`, non-clamping timeline & silence trimming |
+| `LOCAL_HARMONIC_VALIDATION.md` | Phase 6.2 4×-decimated bass FFT, window-scoped chords/melodies & envelope-weighted local harmony |
+| `TRANSITION_TIMING_VALIDATION.md` | Phase 6.2 music-anchored triggers, early EOS safety & post-gain non-silent overlap telemetry |
+| `TRANSITION_UTILITY_AND_REPLACEMENT_POLICY.md` | Phase 6.2 duration-independent utility, contextual gapless, same-feature-set re-evaluation & hysteresis |
+| `REAL_MUSIC_VALIDATION_HARNESS.md` | Offline `--automix-preview` A/B/C WAV/JSON/MD preview CLI & external MIR corpus license/status review |
+| `PHASE_6_2_BENCHMARKS.md` | BEFORE (`4364001`) vs AFTER (Phase 6.2) Release Profiles A–H, affinity simulation & 500-plan stress latency |
+| `PHASE_6_2_MANUAL_RETEST.md` | Prioritized Phase 6.2 real-world listening re-test guide & 12-criterion user feedback template |

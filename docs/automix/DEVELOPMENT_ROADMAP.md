@@ -1,7 +1,7 @@
 # Development Roadmap (`DEVELOPMENT_ROADMAP.md`)
 
-> **Classification:** **Implementation Roadmap** (Phases 0, 1, 1.1, 2, 2.1, 3, 4, 5, and 6 **COMPLETED**; Phases 7–15 **Proposed**).  
-> **Gate Rule:** Phase 7 MUST NOT begin until Phase 6 is explicitly approved by the user.
+> **Classification:** **Implementation Roadmap** (Phases 0, 1, 1.1, 2, 2.1, 3, 4, 5, 6, 6.1, and **6.2 COMPLETED**; Phases 7–15 **Proposed**).  
+> **Gate Rule:** Phase 7 MUST NOT begin until the Phase 6.2 real-world listening re-test is explicitly approved by the user.
 
 ---
 
@@ -112,9 +112,14 @@ flowchart LR
 - **Phase 6.1-B Audible Blend Resolution:** Diagnosed and resolved live audible blend failure. Fixed DualDeckMixer early EOS drop to prevent premature schedule abandonment. Verified Mode B baseline with 5000ms equal-power crossfade and atomic overlap telemetry (`both_decks_audible_frames`). See `PHASE_6_1_B_BLEND_FAILURE_AUDIT.md`.
 - **Phase 6.1-C Intelligent Selection & Stability Resolution:** Solved scoring inversion where 0.35s near-gapless candidates outscored musical blends due to lack of transition utility. Removed 0.35s candidate constant, set minimum candidate duration to 1.00s, added Transition Utility objective, and instituted controller replacement stability rules (preventing downgrades to gapless and requiring candidate score monotonicity). See `PHASE_6_1_C_TRANSITION_SELECTION_AUDIT.md`.
 - **Scope:** `src/automix/controller.rs`, `src/automix/mod.rs`, `src/automix/mixer.rs`, `src/automix/diagnostics.rs`, `src/automix/planner/{scoring,vocals,candidates,styles,fallback,duration,selection}.rs`, `scripts/automix-listening-test.ps1`, `scripts/monitor-automix-resources.ps1`, `docs/automix/`.
-- **Status:** Automated gates 100% verified (776 passed, 0 failures, 48 ignored; 0 Clippy warnings; release binary built). Manual listening validation ready for project owner evaluation. Phase 7 suspended until listening sign-off.
+- **Status:** Automated gates 100% verified (776 passed, 0 failures, 48 ignored; 0 Clippy warnings; release binary built). User real-world listening evaluation passed 7/12 criteria and failed 5/12 (Transition timing, Vocal entry, Vocal exit, Beat alignment, Harmonic compatibility), triggering Phase 6.2 remediation.
 
-### Phase 7: Adaptive Pitch-Preserving Tempo Synchronization *(NEXT UP — Suspended pending Phase 6.1 User Evaluation; DO NOT IMPLEMENT YET)*
+### Phase 6.2: Real-World Musical Intelligence Accuracy, Transition Timing, Vocal Awareness, Harmonic Compatibility & Planner Refinement *(IMPLEMENTED & AUTOMATED GATES VERIFIED; Awaiting User Re-Test — see `PHASE_6_2_REPORT.md`)*
+- **Objectives:** Root-cause audit and targeted remediation of all 5 failed Phase 6.1 listening criteria plus Phase 6.1-B/C planner/controller/mixer weaknesses without introducing Phase 7–10 DSP.
+- **Key Fixes:** Enabled live STFT vocal formants in `AnalysisWorker`; bounded `Ambiguous` phrase gaps ($\le 300\text{ ms}$) and sustained `first_main_entry` ($\ge 1.5\text{ s}$); fixed quadratic HFC, unnormalized FFT log-flux compression, 4× ACF lag horizon, and flat-top super-Gaussian tactus prior; fixed signed circular beat phase & beat-snapped triggers (`out_start = a_beat - b_first_beat`); replaced `[0..240s]` feeder with role-scoped `Incoming`/`Outgoing` 30–60 s windows, `source_offset_secs`, promoted Deck B->A outro analysis, and non-clamping `FeatureTimeline`; added 4×-decimated bass FFT (`~5.38 Hz/bin`), window-scoped melody/chord slicing, and 85%-local envelope-weighted harmonic scoring; removed artificial 3–8 s bias / 1.00 s floor; implemented same-feature-set `reevaluate_plan` + hysteresis (`+0.04`) + active/imminent (`< 150 ms`) protection; hardened early EOS in `DualDeckMixer`; separated `both_decks_pcm_frames` from true post-gain `both_decks_audible_frames`; and added `--automix-preview` offline real-music WAV/JSON/MD preview CLI.
+- **Verification:** **789 passed, 0 failed, 48 ignored**, **0 Clippy warnings**, Release Profiles A–G **`43.25×–80.20×` RT**, planner **`513.33 µs/plan`**, Profile H disabled `0.00 ms` / `0.00 KiB`, Release executable built (`48.00 MiB`). Real-world listening re-test remains **`MANUAL VERIFICATION REQUIRED`** (`docs/automix/PHASE_6_2_MANUAL_RETEST.md`).
+
+### Phase 7: Adaptive Pitch-Preserving Tempo Synchronization *(NEXT UP — Strictly Suspended pending Phase 6.2 User Listening Re-Test; DO NOT IMPLEMENT YET)*
 - **Objectives:** Integrate independent per-deck pitch-preserving time stretching (benchmarking Signalsmith Stretch vs SoundTouch vs upstream WSOLA), supporting smooth BPM ramp envelopes (e.g., Track A gently ramps halfway toward Track B, Track B enters at matched BPM and ramps smoothly to native BPM) within musically safe stretch caps (e.g., ±6–8%, tighter for vocals/acoustic).
 - **Scope:** `src/automix/dsp/stretch.rs` wired per-deck into `DualDeckMixer`.
 - **Prerequisites:** Phase 1 dual-deck mixer + Phase 6 tempo-ramp curve in `TransitionPlan`.

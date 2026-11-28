@@ -93,9 +93,35 @@ fn main() -> eframe::Result {
     }
     // A relaunch: let the copy that started this one finish exiting.
     update::wait_for_predecessor();
-    // Child-process modes for the webview windows (see login.rs / turnstile.rs).
+    // Child-process modes for the webview windows (see login.rs / turnstile.rs) and dev preview harness.
     let mut args = std::env::args_os().skip(1);
     if let (Some(flag), Some(dir)) = (args.next(), args.next()) {
+        if flag == automix::preview::CLI_FLAG {
+            if let (Some(in_file), Some(out_dir)) = (args.next(), args.next()) {
+                match automix::preview::run_offline_preview(
+                    std::path::Path::new(&dir),
+                    std::path::Path::new(&in_file),
+                    std::path::Path::new(&out_dir),
+                ) {
+                    Ok(summary) => {
+                        eprintln!(
+                            "automix-preview: OK style={} dur={:.2}s score={:.2} report={}",
+                            summary.selected_plan.style.as_str(),
+                            summary.selected_plan.duration_secs,
+                            summary.selected_plan.scores.overall_score,
+                            summary.report_md_path.display()
+                        );
+                        return Ok(());
+                    }
+                    Err(err) => {
+                        eprintln!("automix-preview: ERROR {err:#}");
+                        std::process::exit(1);
+                    }
+                }
+            }
+            eprintln!("Usage: ytm-rs --automix-preview <outgoing_audio> <incoming_audio> <output_dir>");
+            std::process::exit(2);
+        }
         if flag == login::FLAG || flag == login::SPOTIFY_FLAG || flag == turnstile::FLAG {
             // The parent hands its proxy setting down through the environment.
             proxy::init(std::path::Path::new(""));

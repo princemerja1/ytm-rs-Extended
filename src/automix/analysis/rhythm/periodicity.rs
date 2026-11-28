@@ -68,27 +68,28 @@ impl PeriodicityEstimator {
         let frames = timeline.frames();
 
         // 1. Synthesize multi-band rhythmic novelty envelope:
-        // Incorporates broadband onset envelope, mild bass weight, and spectral flux
+        // Moderate bass emphasis retains balance across kicks and snares without re-injecting raw linear hi-hat flux
         let mut combined_envelope = Vec::with_capacity(n);
         for (i, &base_novelty) in broadband_envelope.iter().enumerate().take(n) {
             let bass_boost = if let Some(frame) = frames.get(i) {
-                // Mild bass boost to retain balance between kicks, snares, and hats
                 1.0 + frame.bass_ratio * 0.35
             } else {
                 1.0
             };
-            let flux = frames.get(i).map(|f| f.spectral_flux).unwrap_or(0.0);
-            let combined = base_novelty * bass_boost + flux * 0.20;
+            let combined = base_novelty * bass_boost;
             combined_envelope.push(combined);
         }
 
         // 2. Normalized zero-mean autocorrelation
+        // Extend ACF lag horizon to 4x the slowest beat period so 2x/3x/4x comb harmonics
+        // (half-bar and full-bar resonance) are actually evaluated across the full 50-220 BPM range.
         let mean_env: f32 = combined_envelope.iter().sum::<f32>() / n as f32;
         let max_lag = ((60.0 / self.min_bpm / hop_duration_secs).ceil() as usize).min(n / 2);
+        let acf_max_lag = (max_lag * 4).min(n / 2);
         let min_lag = ((60.0 / self.max_bpm / hop_duration_secs).floor() as usize).max(2);
 
-        let mut acf = Vec::with_capacity(max_lag + 1);
-        for lag in 0..=max_lag {
+        let mut acf = Vec::with_capacity(acf_max_lag + 1);
+        for lag in 0..=acf_max_lag {
             let mut sum = 0.0f32;
             let count = n - lag;
             for i in 0..count {
@@ -104,9 +105,9 @@ impl PeriodicityEstimator {
         let mut comb_spectrum = Vec::new();
         let mut curr_bpm = self.min_bpm;
 
-        // Comb harmonic weights: fundamental, octave 2x, 3x, and subharmonic 0.5x
-        let harmonics = [1.0f32, 2.0, 3.0, 0.5];
-        let weights = [1.0f32, 0.55, 0.25, 0.35];
+        // Comb harmonic weights: fundamental, 2x half-bar, 3x, 4x full-bar resonance, and 0.5x subharmonic
+        let harmonics = [1.0f32, 2.0, 3.0, 4.0, 0.5];
+        let weights = [1.0f32, 0.55, 0.20, 0.35, 0.30];
 
         let mut max_comb_val = 0.0f32;
         let mut sum_comb_val = 0.0f32;
@@ -138,10 +139,11 @@ impl PeriodicityEstimator {
                 0.0
             };
 
-            // Octave prior: Log-normal center around 124 BPM
-            // Strongly favors human musical tactus range (90-160 BPM) over extreme half/double octaves
-            let log_ratio = (curr_bpm / 124.0).log2();
-            let octave_prior = (-0.5 * (log_ratio / 0.38).powi(2)).exp();
+            // Flat-top super-Gaussian musical tactus prior centered around 120 BPM:
+            // Keeps the core musical tempo plateau (85-160 BPM, including 90-95 BPM hip-hop) nearly flat
+            // while strongly suppressing half-time (55-68 BPM) and extreme double-time octave collapses.
+            let log_ratio = (curr_bpm / 120.0).log2();
+            let octave_prior = (-0.5 * (log_ratio / 0.52).powi(4)).exp();
             let score = raw_score * (0.25 + 0.75 * octave_prior);
 
             max_comb_val = max_comb_val.max(score);

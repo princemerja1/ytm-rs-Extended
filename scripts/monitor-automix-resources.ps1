@@ -1,6 +1,6 @@
 # ==============================================================================
 # YTM-RS Extended - Intelligent AutoMix Live Resource Monitor
-# Phase 6.1: Live Resource Profiling & Real-Time Safety Audit
+# Phase 6.2: Live Resource Profiling & Real-Time Safety Audit
 # ==============================================================================
 
 [CmdletBinding()]

@@ -139,3 +139,21 @@ Profile F: Moderate Contention      | Cat B (8 threads contention) |          8 
 Profile G: Heavy Contention         | Cat A (16 threads contention) |         16 |    775.04 ms |      38.71x |     273.01 KiB
 Profile H: AutoMix Disabled         | Upstream Baseline      |          0 |   0.00 ms    | N/A (0.00x)   |   0.00 KiB
 ```
+
+---
+
+## 7. Phase 6.2 Verified Performance Anchor (Release, `2026-11-28`)
+
+Measured after Phase 6.2 DSP upgrades (live production formants, 4×-decimated 1024-pt bass FFT, 4× ACF horizon, zero-allocation planner hot paths) — see `docs/automix/PHASE_6_2_BENCHMARKS.md` for full BEFORE (`4364001`) vs AFTER deltas:
+
+| Metric | Phase 6.2 Verified Release Result |
+|---|---|
+| **Release Binary Size (`target\release\ytm-rs.exe`)** | `50,330,112 bytes` (`48.00 MiB`) |
+| **Profile A (Cat C, 22.05 kHz, hop 256, 0 cont)** | `693.68 ms` (`43.25× RT`, `723.61 KiB/min`) |
+| **Profile B (Cat B, 22.05 kHz, hop 512, 0 cont)** | `476.59 ms` (`62.95× RT`, `369.76 KiB/min`) |
+| **Profile D (Cat A, 16 kHz, hop 512, 2 cont)** | `400.57 ms` (`74.89× RT`, `272.91 KiB/min`) |
+| **Profile E (Cat A, 16 MiB max, 0 cont)** | `374.07 ms` (`80.20× RT`, `272.91 KiB/min`) |
+| **Profile G (Cat A, 16 threads contention)** | `598.19 ms` (`50.15× RT`, `272.91 KiB/min`) |
+| **Profile H (AutoMix Disabled)** | `0.00 ms` CPU, `0.00 KiB` RAM |
+| **Transition Planner (500-plan stress, Release)** | **`513.33 µs/plan`** (`256.66 ms` total, 100% deterministic) |
+| **Process Affinity Simulation (2-core `0x3` / 4-core `0xF`)** | **PASS** (`0.05 s`) |

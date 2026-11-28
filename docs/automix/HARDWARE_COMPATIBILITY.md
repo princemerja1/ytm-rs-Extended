@@ -31,6 +31,9 @@ The system defines three capability tiers to guide adaptive processing and resou
 | **Measured Release Throughput (Phase 6)** | **$38.85\times–78.47\times$ real-time** | **$48.91\times–64.36\times$ real-time** | **$45.74\times$ real-time** |
 | **Retained Timeline Memory (Phase 6)** | **$273.01\text{ KiB}$/min** | **$369.92\text{ KiB}$/min** | **$723.70\text{ KiB}$/min** |
 | **Mean Planning Latency (Phase 6)** | **$0.38\text{ ms}$ (Lightweight)** | **$1.15\text{ ms}$ (Standard)** | **$0.72\text{ ms}$ (Standard)** |
+| **Measured Release Throughput (Phase 6.2)** | **$50.15\times–80.20\times$ real-time** | **$47.41\times–62.95\times$ real-time** | **$43.25\times$ real-time** |
+| **Retained Timeline Memory (Phase 6.2)** | **$272.91\text{ KiB}$/min** | **$369.76\text{ KiB}$/min** | **$723.61\text{ KiB}$/min** |
+| **Mean Planning Latency (Phase 6.2)** | **$0.51\text{ ms}$ (Standard, 500-plan stress)** | **$0.51\text{ ms}$ (Standard, 500-plan stress)** | **$0.51\text{ ms}$ (Standard)** |
 
 ---
 

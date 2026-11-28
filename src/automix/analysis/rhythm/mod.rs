@@ -104,6 +104,11 @@ impl RhythmAnalyzer {
             periodicity.primary_confidence,
         );
 
+        let source_offset = timeline.source_offset_secs();
+        for b in &mut beats {
+            b.time_secs += source_offset;
+        }
+
         if beats.is_empty() {
             let conf = RhythmConfidence {
                 rejection_reason: Some("No beats detected in audio signal".to_string()),
@@ -181,7 +186,7 @@ impl RhythmAnalyzer {
             periodicity.primary_confidence,
         );
 
-        // 8. Phrase Candidate Detection
+        // 8. Phrase Candidate Detection (evidence-driven using RMS + chroma novelty across bars)
         let rms_per_downbeat: Vec<f32> = downbeats
             .iter()
             .map(|db| {
@@ -192,10 +197,24 @@ impl RhythmAnalyzer {
             })
             .collect();
 
-        let phrase_candidates = PhraseDetector::detect(
+        let chroma_shift_per_downbeat: Vec<f32> = downbeats
+            .iter()
+            .map(|db| {
+                let pre = timeline.frame_at_time((db.time_secs - 0.5).max(timeline.analyzed_start_secs()));
+                let post = timeline.frame_at_time((db.time_secs + 0.5).min(timeline.analyzed_end_secs()));
+                match (pre, post) {
+                    (Some(a), Some(b)) => (1.0 - a.chroma.cosine_similarity(&b.chroma)).clamp(0.0, 1.0),
+                    _ => 0.0,
+                }
+            })
+            .collect();
+
+        let phrase_candidates = PhraseDetector::detect_with_evidence(
             &downbeats,
-            timeline.duration_secs(),
+            timeline.analyzed_start_secs(),
+            timeline.analyzed_end_secs(),
             &rms_per_downbeat,
+            &chroma_shift_per_downbeat,
         );
 
         // 9. Comprehensive Rhythmic Confidence & Rejection Scoring

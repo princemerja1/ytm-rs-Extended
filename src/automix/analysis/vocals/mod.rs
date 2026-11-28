@@ -46,8 +46,10 @@ pub struct VocalAnalysis {
     pub frames: Vec<VocalActivityFrame>,
     /// Continuous vocal phrase candidates with reverb tail models.
     pub phrases: Vec<VocalPhraseCandidate>,
-    /// Inferred first meaningful vocal entry candidate.
+    /// Inferred first vocal entry candidate (may be a short spoken intro or ad-lib).
     pub first_entry: Option<VocalEntryCandidate>,
+    /// Inferred first sustained main vocal phrase entry (for pre-vocal intro transitions).
+    pub first_main_entry: Option<VocalEntryCandidate>,
     /// Inferred final vocal exit candidate before track end.
     pub final_exit: Option<VocalExitCandidate>,
     /// Candidate instrumental-only transition windows suitable for mixing.
@@ -91,13 +93,51 @@ impl VocalAnalyzer {
     /// Extract vocal features and produce complete `VocalAnalysis`.
     ///
     /// Takes raw mono audio, optional side channel (for mid-side stereo distribution),
-    /// and pre-calculated feature timeline.
+    /// pre-calculated feature timeline, and optional STFT magnitude frames.
+    /// If `stft_magnitude_frames` is empty, computes STFT magnitudes on-the-fly so
+    /// formant analysis is never silently bypassed.
     pub fn analyze(
         &self,
         mono_audio: &[f32],
         side_audio: Option<&[f32]>,
         timeline: &FeatureTimeline,
         stft_magnitude_frames: &[Vec<f32>],
+    ) -> VocalAnalysis {
+        let precomputed: Vec<(f32, f32, f32)> = if !stft_magnitude_frames.is_empty() {
+            stft_magnitude_frames.iter().map(|m| self.formant_analyzer.evaluate(m)).collect()
+        } else {
+            // Compute real STFT formant features on-the-fly if caller omitted magnitude spectra
+            let cfg = crate::automix::analysis::stft::StftConfig {
+                sample_rate: self.sample_rate,
+                n_fft: self.n_fft,
+                hop_size: self.hop_size,
+                window: crate::automix::analysis::stft::WindowKind::Hann,
+            };
+            let mut stft = crate::automix::analysis::stft::StftProcessor::new(cfg);
+            let n_frames = timeline.frames().len();
+            let mut out = Vec::with_capacity(n_frames);
+            let mut cursor = 0usize;
+            for _ in 0..n_frames {
+                if cursor + self.n_fft > mono_audio.len() {
+                    break;
+                }
+                let _ = stft.process_frame(&mono_audio[cursor..cursor + self.n_fft]);
+                out.push(self.formant_analyzer.evaluate(stft.magnitude_spectrum()));
+                cursor += self.hop_size;
+            }
+            out
+        };
+        self.analyze_with_formants(mono_audio, side_audio, timeline, &precomputed)
+    }
+
+    /// Extract vocal features using precomputed per-frame `(formant_ratio, singers_ratio, tilt)` tuples
+    /// (zero redundant STFT computation and minimal memory overhead in `AnalysisWorker`).
+    pub fn analyze_with_formants(
+        &self,
+        mono_audio: &[f32],
+        side_audio: Option<&[f32]>,
+        timeline: &FeatureTimeline,
+        formant_frames: &[(f32, f32, f32)],
     ) -> VocalAnalysis {
         let n_frames = timeline.frames().len();
         if n_frames == 0 || mono_audio.len() < self.n_fft {
@@ -129,33 +169,34 @@ impl VocalAnalyzer {
             let (has_vibrato, _, _) = PitchTracker::detect_vibrato(&pitch_history, self.hop_duration_secs);
             let vibrato_boost = if has_vibrato { 0.15 } else { 0.0 };
 
-            // 2. Formant Energy Analysis
-            let (formant_ratio, singers_ratio, tilt) = if let Some(mag) = stft_magnitude_frames.get(frame_idx) {
-                self.formant_analyzer.evaluate(mag)
-            } else {
-                (0.5, 0.1, 1.0)
-            };
+            // 2. Formant Energy Analysis (real spectral formants, never hardcoded!)
+            let (formant_ratio, singers_ratio, tilt) = formant_frames
+                .get(frame_idx)
+                .copied()
+                .unwrap_or((0.0, 0.0, 1.0));
 
             // 3. Syllabic Modulation
             modulation_tracker.feed(base_frame.rms);
             let syllabic_mod = modulation_tracker.evaluate_modulation();
 
-            // 4. Mid-Side Stereo Panning Ratio
+            // 4. Vocal-Band Mid-Side Stereo Panning Ratio (first-difference HPF suppresses centered kick/sub-bass)
             let mid_side_ratio = if let Some(side) = side_audio {
                 if cursor + self.n_fft <= side.len() {
                     let side_window = &side[cursor..cursor + self.n_fft];
                     let mut mid_sum_sq = 0.0f32;
                     let mut side_sum_sq = 0.0f32;
-                    for k in 0..self.n_fft {
-                        mid_sum_sq += window[k] * window[k];
-                        side_sum_sq += side_window[k] * side_window[k];
+                    for k in 1..self.n_fft {
+                        let dm = window[k] - window[k - 1];
+                        let ds = side_window[k] - side_window[k - 1];
+                        mid_sum_sq += dm * dm;
+                        side_sum_sq += ds * ds;
                     }
                     mid_sum_sq / (mid_sum_sq + side_sum_sq + 1e-6)
                 } else {
-                    1.0
+                    0.5
                 }
             } else {
-                1.0 // Default center/mono
+                0.75 // Neutral-center mono default
             };
 
             extracted_features.push(VocalFrameFeatures {
@@ -180,12 +221,13 @@ impl VocalAnalyzer {
         // 6. Phrase Candidate Grouping
         let phrases = VocalPhraseDetector::detect(&activity_frames, self.hop_duration_secs);
 
-        // 7. Entry, Exit, and Instrumental Windows
-        let (first_entry, final_exit, instrumental_windows) = VocalEntryExitDetector::detect(
+        // 7. Entry, Exit, and Instrumental Windows (using exact analyzed source range)
+        let (first_entry, final_exit, instrumental_windows) = VocalEntryExitDetector::detect_in_range(
             &phrases,
-            &activity_frames,
-            timeline.duration_secs(),
+            timeline.analyzed_start_secs(),
+            timeline.analyzed_end_secs(),
         );
+        let first_main_entry = VocalEntryExitDetector::find_first_main_entry(&phrases, first_entry.as_ref());
 
         // 8. Statistical Confidence & Coverage
         let confidence = VocalConfidence::evaluate(&activity_frames);
@@ -194,6 +236,7 @@ impl VocalAnalyzer {
             frames: activity_frames,
             phrases,
             first_entry,
+            first_main_entry,
             final_exit,
             instrumental_windows,
             confidence,

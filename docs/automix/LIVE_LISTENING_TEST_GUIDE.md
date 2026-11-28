@@ -1,5 +1,7 @@
 # YTM-RS Extended — Real-World Listening Validation & Audit Guide
-## Phase 6.1: End-to-End Listening Evaluation of Intelligent AutoMix
+## Phase 6.2: End-to-End Listening Re-Evaluation of Intelligent AutoMix
+
+> **Phase 6.2 Note:** For the prioritized re-test checklist covering the 5 criteria that failed on checkpoint `4364001` (transition timing, vocal entry, vocal exit, beat alignment, harmonic compatibility), also see `docs/automix/PHASE_6_2_MANUAL_RETEST.md` and the offline A/B/C WAV preview CLI (`--automix-preview`, documented in `docs/automix/REAL_MUSIC_VALIDATION_HARNESS.md`).
 
 ---
 

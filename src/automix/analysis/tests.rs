@@ -350,6 +350,8 @@ fn test_analysis_worker_execution_and_cancellation() {
         deadline: AnalysisDeadline::unlimited(),
         category: HardwareCategory::CategoryB,
         cancellation_token: cancel,
+        source_offset_secs: 0.0,
+        source_duration_secs: None,
     };
 
     assert!(worker.submit(job));

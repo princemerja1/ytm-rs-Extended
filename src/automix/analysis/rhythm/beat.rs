@@ -131,7 +131,26 @@ impl BeatTracker {
 
         for i in 0..beat_frames.len() {
             let frame = beat_frames[i];
-            let time_secs = frame as f32 * hop_duration_secs;
+            // Sub-hop parabolic refinement when the beat sits on a local onset peak
+            let refined_frame = if frame > 0 && frame + 1 < norm_env.len() {
+                let y_l = norm_env[frame - 1];
+                let y_c = norm_env[frame];
+                let y_r = norm_env[frame + 1];
+                if y_c >= y_l && y_c >= y_r {
+                    let denom = y_l - 2.0 * y_c + y_r;
+                    if denom.abs() > 1e-6 {
+                        let delta = (0.5 * (y_l - y_r) / denom).clamp(-0.5, 0.5);
+                        frame as f32 + delta
+                    } else {
+                        frame as f32
+                    }
+                } else {
+                    frame as f32
+                }
+            } else {
+                frame as f32
+            };
+            let time_secs = (refined_frame * hop_duration_secs).max(0.0);
 
             // Check if there was a multi-beat gap prior to this frame
             if i > 0 {
@@ -152,7 +171,7 @@ impl BeatTracker {
                             beat_index: global_beat_idx,
                             bar_index: 0,
                             beat_in_bar: 1,
-                            confidence: (tempo_confidence * 0.45).clamp(0.1, 0.7),
+                            confidence: (tempo_confidence * 0.40).clamp(0.1, 0.65),
                             is_downbeat: false,
                             is_inferred: true,
                             local_bpm: nominal_bpm,
@@ -163,7 +182,7 @@ impl BeatTracker {
                 }
             }
 
-            let strength = envelope.get(frame).copied().unwrap_or(0.5);
+            let strength = envelope.get(frame).copied().unwrap_or(0.0);
             let local_bpm = if i > 0 {
                 let prev_time = beat_frames[i - 1] as f32 * hop_duration_secs;
                 let dt = (time_secs - prev_time).max(1e-3);
@@ -172,10 +191,15 @@ impl BeatTracker {
                 nominal_bpm
             };
 
-            // If onset evidence at this DP beat location is very weak, tag as inferred
-            let is_inferred = strength < 0.20 * max_env;
-            let conf_factor = if is_inferred { 0.45 } else { 0.60 + 0.40 * (strength / max_env) };
-            let conf = (tempo_confidence * conf_factor).clamp(0.1, 0.98);
+            // If onset evidence at this DP beat location is weak (e.g., beatless intro or silence), tag as inferred
+            let rel_strength = (strength / max_env).clamp(0.0, 1.0);
+            let is_inferred = rel_strength < 0.18;
+            let conf_factor = if is_inferred {
+                (0.20 + rel_strength).min(0.45)
+            } else {
+                0.60 + 0.40 * rel_strength
+            };
+            let conf = (tempo_confidence * conf_factor).clamp(0.08, 0.98);
 
             events.push(BeatEvent {
                 time_secs,

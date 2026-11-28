@@ -27,7 +27,7 @@ pub enum PlanStatus {
     Fallback,
 }
 
-/// Four musical vocal regimes between consecutive tracks.
+/// Four musical vocal regimes between consecutive tracks (plus Ambiguous when vocal evidence is uncertain/missing).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub enum VocalRegime {
     /// Both outgoing and incoming overlap regions are instrumental.
@@ -39,6 +39,8 @@ pub enum VocalRegime {
     InstrumentalToVocal,
     /// Both tracks feature active vocals during the proposed overlap.
     VocalToVocal,
+    /// Vocal evidence is ambiguous or unavailable across part of the overlap.
+    Ambiguous,
 }
 
 impl VocalRegime {
@@ -48,6 +50,7 @@ impl VocalRegime {
             Self::VocalToInstrumental => "Vocal -> Instrumental",
             Self::InstrumentalToVocal => "Instrumental -> Vocal",
             Self::VocalToVocal => "Vocal -> Vocal (Simultaneous)",
+            Self::Ambiguous => "Ambiguous / Partial Coverage",
         }
     }
 }
@@ -55,7 +58,7 @@ impl VocalRegime {
 /// Metrics describing beat, downbeat, and metric alignment across an overlap.
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub struct AlignmentMetrics {
-    /// Beat phase offset in seconds at transition trigger.
+    /// Beat phase offset in seconds at transition trigger (signed circular distance, >= 0.0).
     pub beat_phase_error_secs: f32,
     /// Downbeat (bar boundary) error in seconds.
     pub downbeat_error_secs: f32,
@@ -63,10 +66,12 @@ pub struct AlignmentMetrics {
     pub cumulative_drift_beats: f32,
     /// Local tempo ratio (incoming BPM / outgoing BPM).
     pub tempo_ratio: f32,
-    /// Difference in BPM (|BPM_B - BPM_A|).
+    /// Difference in BPM (|BPM_B - BPM_A|, octave-aware effective delta).
     pub bpm_delta: f32,
     /// Whether both tracks share compatible meter (e.g. 4/4 to 4/4).
     pub meter_compatible: bool,
+    /// Combined rhythmic feature confidence covering the overlap window [0.0, 1.0].
+    pub rhythm_confidence: f32,
 }
 
 /// Detailed score breakdown of a transition candidate.

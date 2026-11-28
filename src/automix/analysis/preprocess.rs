@@ -124,7 +124,8 @@ impl AudioPreprocessor {
             dst_rate,
             kernel,
             history,
-            phase: 0.0,
+            // Start phase at `half` so output sample 0 aligns directly with input sample 0 (zero group-delay bias).
+            phase: half as f64,
             mono_scratch: Vec::with_capacity(4096),
         }
     }
@@ -146,7 +147,7 @@ impl AudioPreprocessor {
         let half = self.kernel.as_ref().map_or(0, |k| k.half_width);
         self.history.clear();
         self.history.resize(half, 0.0);
-        self.phase = 0.0;
+        self.phase = half as f64;
         self.mono_scratch.clear();
     }
 

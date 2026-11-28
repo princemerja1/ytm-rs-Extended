@@ -51,8 +51,13 @@ impl ConstraintValidator {
             return Err(ConstraintRejection::GenerationMismatch);
         }
 
-        // 2. Timestamps and duration checks
-        if plan.duration_secs < 0.20 || plan.output_duration_frames == 0 {
+        // 2. Timestamps and duration checks (allow intentional GaplessHandoff >= 5ms micro-ramp and sub-second transitions)
+        let min_dur = if plan.style == crate::automix::planner::styles::TransitionStyle::GaplessHandoff {
+            0.005
+        } else {
+            0.20
+        };
+        if plan.duration_secs < min_dur || plan.output_duration_frames == 0 {
             return Err(ConstraintRejection::ZeroOrNegativeDuration);
         }
 
@@ -69,8 +74,10 @@ impl ConstraintValidator {
             return Err(ConstraintRejection::DurationExceedsSource);
         }
 
-        // 3. Playback buffer health check: if buffer is starved, only near-gapless transitions allowed
-        if matches!(context.buffer_health, BufferHealth::Starved) && plan.duration_secs > 0.50 {
+        // 3. Playback buffer health check: if buffer is starved, only instantaneous GaplessHandoff is allowed
+        if matches!(context.buffer_health, BufferHealth::Starved)
+            && plan.style != crate::automix::planner::styles::TransitionStyle::GaplessHandoff
+        {
             return Err(ConstraintRejection::BufferStarvation);
         }
 

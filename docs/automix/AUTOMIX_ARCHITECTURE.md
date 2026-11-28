@@ -1,8 +1,8 @@
 # Future AutoMix Architecture Proposal (`AUTOMIX_ARCHITECTURE.md`)
 
-> **Classification:** **Mixed — Verified Phase 1–6 Implementation & Proposed Phase 7–15 Design.**  
-> - **Implemented in Phases 1–6 (Verified, behind `YTM_AUTOMIX_DEV`, disabled by default):** Subsystems **#1 (Adapter)**, **#2 (Dual-Deck Mixer)**, **#3 (Shared Audio Clock)**, **#4 (Energy, Loudness & Silence)**, **#5 (Native Vocal Activity Analyzer)**, **#6 (Tempo, Multi-Band Novelty & Adaptive Beat-Grid)**, **#7 (Harmonic, Melodic & Energy Compatibility Intelligence)**, **#8 (Musical Structure & Vocal Phrasing Intelligence)**, **#9 (Transition Candidate Generator & Evaluator)**, **#10 (Transition Plan Schema & Selector)**, **#18 (Transition State Machine)**, and **#19 (Diagnostics)** under `src/automix/` (see `DUAL_DECK_ENGINE.md`, `HARDWARE_COMPATIBILITY.md`, `RHYTHMIC_INTELLIGENCE_ENGINE.md`, `VOCAL_INTELLIGENCE_ENGINE.md`, `MUSICAL_STRUCTURE_ENGINE.md`, `HARMONIC_INTELLIGENCE_ENGINE.md`, `INTELLIGENT_TRANSITION_PLANNER.md`).  
-> - **Proposed for Phases 7–15:** Subsystems #11–#17, and #20.
+> **Classification:** **Mixed — Verified Phase 1–6.2 Implementation & Proposed Phase 7–15 Design.**  
+> - **Implemented in Phases 1–6.2 (Verified, behind `YTM_AUTOMIX_DEV`, disabled by default):** Subsystems **#1 (Adapter)**, **#2 (Dual-Deck Mixer with Early-EOS & Active-Transition Guards)**, **#3 (Shared Audio Clock)**, **#4 (Energy, Loudness & Silence)**, **#5 (Native Vocal Activity Analyzer with Live STFT Formants & Bounded Phrases)**, **#6 (Tempo, Multi-Band Log Flux, 4× ACF Horizon & Adaptive Beat-Grid)**, **#7 (Local Harmonic, 4×-Decimated Bass FFT, Window-Scoped Melody & Energy Compatibility)**, **#8 (Role-Scoped Outro/Intro Structure & Offset-Aware Timeline)**, **#9 (Music-Anchored Transition Candidate Generator)**, **#10 (Duration-Independent Transition Quality Evaluator & Same-Feature-Set Re-Evaluation)**, **#18 (Transition State Machine)**, and **#19 (Diagnostics with Post-Gain Non-Silent Overlap Telemetry + `--automix-preview` Offline Harness)** under `src/automix/` (see `PHASE_6_2_REPORT.md` and `MUSICAL_INTELLIGENCE_ACCURACY_AUDIT.md`).  
+> - **Proposed for Phases 7–15:** Subsystems #11–#17, and #20 (Phase 7 strictly suspended pending Phase 6.2 listening sign-off).
 
 ---
 

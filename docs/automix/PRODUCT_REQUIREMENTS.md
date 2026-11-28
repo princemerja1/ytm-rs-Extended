@@ -1,6 +1,6 @@
 # YTM-RS Extended — Product Requirements (`PRODUCT_REQUIREMENTS.md`)
 
-> **Status:** Phase 6 Complete (Intelligent Transition Candidate Generation, Musical Scoring & Adaptive Planning Verified) / Global Engineering Requirements Amendment Active  
+> **Status:** Phase 6.2 Complete (Musical Intelligence Accuracy, Transition Timing, Vocal Awareness, Local Harmonic Compatibility & Planner Refinement Verified; Awaiting User Listening Re-Test Before Phase 7) / Global Engineering Requirements Amendment Active  
 > **Classification Legend:** Every section explicitly marks **Verified Facts** (from upstream `ytm-rs` v0.4.0 @ `14d62b7`) vs **Target Requirements / Proposed Behavior** (for YTM-RS Extended Phases 1–15).
 
 ---

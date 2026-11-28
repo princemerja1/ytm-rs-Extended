@@ -117,6 +117,10 @@ pub struct FeatureTimeline {
     hop_size: usize,
     hop_duration_secs: f32,
     duration_secs: f32,
+    /// Absolute source timestamp in seconds corresponding to frame 0 of this timeline.
+    source_offset_secs: f32,
+    /// Full track source duration in seconds, if known.
+    source_duration_secs: Option<f32>,
     frames: Vec<FeatureFrame>,
     transients: Vec<Transient>,
     boundaries: Option<EnergyBoundaries>,
@@ -142,6 +146,8 @@ impl FeatureTimeline {
             hop_size,
             hop_duration_secs,
             duration_secs: 0.0,
+            source_offset_secs: 0.0,
+            source_duration_secs: None,
             frames: Vec::with_capacity(2048),
             transients: Vec::with_capacity(256),
             boundaries: None,
@@ -169,6 +175,48 @@ impl FeatureTimeline {
 
     pub fn duration_secs(&self) -> f32 {
         self.duration_secs
+    }
+
+    pub fn source_offset_secs(&self) -> f32 {
+        self.source_offset_secs
+    }
+
+    pub fn analyzed_start_secs(&self) -> f32 {
+        self.source_offset_secs
+    }
+
+    pub fn analyzed_end_secs(&self) -> f32 {
+        self.source_offset_secs + self.duration_secs
+    }
+
+    pub fn source_duration_secs(&self) -> Option<f32> {
+        self.source_duration_secs
+    }
+
+    pub fn set_coverage(&mut self, source_offset_secs: f32, source_duration_secs: Option<f32>) {
+        self.source_offset_secs = source_offset_secs.max(0.0);
+        self.source_duration_secs = source_duration_secs;
+    }
+
+    /// Returns whether `time_secs` (absolute source timestamp) falls within the analyzed range.
+    pub fn covers_time(&self, time_secs: f32) -> bool {
+        if self.frames.is_empty() {
+            return false;
+        }
+        let tol = self.hop_duration_secs.max(0.05);
+        time_secs >= self.analyzed_start_secs() - tol && time_secs <= self.analyzed_end_secs() + tol
+    }
+
+    /// Fraction [0.0, 1.0] of `[start_secs, end_secs]` covered by this timeline's analyzed span.
+    pub fn coverage_ratio(&self, start_secs: f32, end_secs: f32) -> f32 {
+        let req_dur = end_secs - start_secs;
+        if self.frames.is_empty() || req_dur <= 1e-4 {
+            return 0.0;
+        }
+        let cov_start = start_secs.max(self.analyzed_start_secs());
+        let cov_end = end_secs.min(self.analyzed_end_secs());
+        let overlap = (cov_end - cov_start).max(0.0);
+        (overlap / req_dur).clamp(0.0, 1.0)
     }
 
     pub fn frames(&self) -> &[FeatureFrame] {
@@ -310,25 +358,34 @@ impl FeatureTimeline {
         }
     }
 
-    /// Lookup nearest feature frame for a given timestamp in seconds.
+    /// Lookup nearest feature frame for a given absolute source timestamp in seconds.
+    /// Returns `None` if `time_secs` lies outside the analyzed coverage range (never silently clamps).
     pub fn frame_at_time(&self, time_secs: f32) -> Option<&FeatureFrame> {
-        if self.frames.is_empty() || time_secs < 0.0 {
+        if !self.covers_time(time_secs) {
             return None;
         }
 
-        let idx = (time_secs / self.hop_duration_secs).round() as usize;
+        let rel = (time_secs - self.source_offset_secs).max(0.0);
+        let idx = (rel / self.hop_duration_secs).round() as usize;
         let clamped = idx.min(self.frames.len() - 1);
         self.frames.get(clamped)
     }
 
-    /// Lookup slice of frames within [start_secs, end_secs].
+    /// Lookup slice of frames within absolute source timestamps `[start_secs, end_secs]`.
+    /// Returns `&[]` if the requested range does not overlap the analyzed span.
     pub fn frame_slice(&self, start_secs: f32, end_secs: f32) -> &[FeatureFrame] {
         if self.frames.is_empty() || start_secs >= end_secs {
             return &[];
         }
+        if end_secs < self.analyzed_start_secs() || start_secs > self.analyzed_end_secs() {
+            return &[];
+        }
 
-        let start_idx = ((start_secs / self.hop_duration_secs).floor() as usize).min(self.frames.len());
-        let end_idx = ((end_secs / self.hop_duration_secs).ceil() as usize).min(self.frames.len());
+        let rel_start = (start_secs - self.source_offset_secs).max(0.0);
+        let rel_end = (end_secs - self.source_offset_secs).max(0.0);
+
+        let start_idx = ((rel_start / self.hop_duration_secs).floor() as usize).min(self.frames.len());
+        let end_idx = ((rel_end / self.hop_duration_secs).ceil() as usize).min(self.frames.len());
 
         if start_idx < end_idx {
             &self.frames[start_idx..end_idx]

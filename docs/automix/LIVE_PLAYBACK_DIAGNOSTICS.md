@@ -1,5 +1,5 @@
 # YTM-RS Extended — Live Playback Diagnostics Reference
-## Phase 6.1: Transition Telemetry, Log Formats & Defect Analysis Guide
+## Phase 6.2: Transition Telemetry, Non-Silent Post-Gain Overlap Counters & Defect Analysis Guide
 
 ---
 
@@ -42,10 +42,10 @@ INFO ytm_rs::automix::controller: automix: [PLAN_RETAINED] Retaining incumbent p
 ```
 Key fields:
 - **`style`:** Selected transition style (e.g., `DownbeatAlignedBlend`, `PhraseAlignedBlend`, `VocalAwareHandoff`, `EnergyAlignedFade`, `ShortSmoothFade`, `GaplessHandoff`).
-- **`dur`:** Selected overlap duration in seconds (strictly $\ge 1.0\text{s}$ for blends).
+- **`dur`:** Selected overlap duration in seconds (Phase 6.2 supports $0.01\text{ s}$ intentional `GaplessHandoff`, sub-second $0.45\text{ s}/0.85\text{ s}$ fades, and bar-matched blends up to $16.0\text{ s}$).
 - **`start_frame`:** Absolute output clock frame where Deck B will begin fading in and Deck A fading out.
 - **`score`:** Multi-objective composite score in $[0.0, 1.0]$.
-- **`reason`:** Upgrade explanation or retention rule.
+- **`reason`:** Upgrade/replacement rationale (Phase 6.2 uses same-feature-set incumbent re-evaluation, safety override, unsuitable-incumbent `< 0.50` replacement, and `+0.04` hysteresis) plus top-5 feasible candidate comparison in planner diagnostics.
 
 ---
 
@@ -80,8 +80,11 @@ Decoded metrics:
   - `ur`: Underrun count (**must remain 0**).
 - **`tr(...)`:**
   - `start / commit / end`: Transition frame anchor points.
+  - `sched_ov / last_ov`: Scheduled overlap frames vs actual executed transition overlap frames.
+  - `pcm_both / aud_both`: Frames where both decks produced PCM (`both_decks_pcm_frames`) vs **true post-gain non-silent overlap frames** (`both_decks_audible_frames`, requiring both post-gain decks $> -60\text{ dBFS}$).
+  - `rms_a / rms_b`: Last post-gain per-deck RMS levels during active mixing.
   - `ok=C/S`: Ratio of completed transitions to started transitions.
-  - `cancel`: Cancelled transitions (e.g., due to user seek or track skip).
+  - `cancel`: Cancelled transitions (e.g., due to user seek, track skip, or unready Deck B on early EOS).
   - `stale`: Stale events cleanly rejected by generation guards.
 
 ---

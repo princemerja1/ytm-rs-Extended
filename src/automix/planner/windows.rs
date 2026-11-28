@@ -52,6 +52,30 @@ impl TransitionWindow {
 pub struct WindowFinder;
 
 impl WindowFinder {
+    /// Returns the effective musical ending timestamp on the outgoing track, trimming dead trailing silence
+    /// detected either by energy boundaries or structural silence segmentation.
+    pub fn effective_outgoing_end(timeline: Option<&FeatureTimeline>, total_duration_secs: f32) -> f32 {
+        let mut effective = total_duration_secs;
+        if let Some(tl) = timeline {
+            if let Some(bounds) = tl.boundaries()
+                && bounds.content_end_secs > tl.analyzed_start_secs() + 1.0
+                && bounds.content_end_secs <= total_duration_secs
+                && bounds.lead_out_silence_secs >= 0.35
+            {
+                effective = effective.min(bounds.content_end_secs.clamp(1.0, total_duration_secs));
+            }
+            if let Some(structure) = tl.structure()
+                && let Some(last_seg) = structure.segments.last()
+                && last_seg.kind == SegmentKind::Silence
+                && last_seg.start_time_secs > tl.analyzed_start_secs() + 1.0
+                && last_seg.duration_secs >= 0.50
+            {
+                effective = effective.min(last_seg.start_time_secs.clamp(1.0, total_duration_secs));
+            }
+        }
+        effective
+    }
+
     /// Discovers candidate exit windows near the end of the outgoing track.
     pub fn find_outgoing_windows(
         timeline: Option<&FeatureTimeline>,
@@ -63,14 +87,56 @@ impl WindowFinder {
             return windows;
         }
 
+        let effective_end = Self::effective_outgoing_end(timeline, total_duration_secs);
         // Look within the final 45 seconds of the track (or 50% for short tracks)
-        let search_start = (total_duration_secs - 45.0).max(total_duration_secs * 0.50).max(0.0);
+        let search_start = (effective_end - 45.0).max(effective_end * 0.50).max(0.0);
 
         if let Some(tl) = timeline {
-            // 1. Structural Outro / Breakdown windows
+            // 1. Natural Fade-out or Cold Ending detected from energy boundaries
+            if let Some(bounds) = tl.boundaries() {
+                if bounds.fade_out_secs >= 1.5 {
+                    let fade_start = (effective_end - bounds.fade_out_secs).max(search_start);
+                    windows.push(TransitionWindow {
+                        start_secs: fade_start,
+                        end_secs: effective_end,
+                        window_type: WindowType::FadeOut,
+                        mean_loudness_db: -20.0,
+                        has_vocals: false,
+                        confidence: 0.85,
+                    });
+                } else if bounds.lead_out_silence_secs >= 0.35 {
+                    windows.push(TransitionWindow {
+                        start_secs: (effective_end - 4.0).max(search_start),
+                        end_secs: effective_end,
+                        window_type: WindowType::ColdEnding,
+                        mean_loudness_db: -16.0,
+                        has_vocals: false,
+                        confidence: 0.80,
+                    });
+                }
+            }
+
+            // 2. Vocal Exit detection: after final vocal phrase finishes (including decay tail)
+            if let Some(vocals) = tl.vocals()
+                && let Some(exit) = &vocals.final_exit
+            {
+                let exit_start = exit.decay_end_secs.max(search_start);
+                if exit_start < effective_end - 0.3 {
+                    windows.push(TransitionWindow {
+                        start_secs: exit_start,
+                        end_secs: effective_end,
+                        window_type: WindowType::PostVocalTail,
+                        mean_loudness_db: -18.0,
+                        has_vocals: false,
+                        confidence: exit.confidence,
+                    });
+                }
+            }
+
+            // 3. Structural Outro / Breakdown / Phrase windows
             if let Some(structure) = tl.structure() {
                 for seg in &structure.segments {
-                    if seg.end_time_secs >= search_start {
+                    if seg.end_time_secs >= search_start && seg.start_time_secs < effective_end {
                         let w_type = match seg.kind {
                             SegmentKind::Outro => WindowType::OutroSection,
                             SegmentKind::Breakdown | SegmentKind::Drop => WindowType::EnergyDrop,
@@ -80,40 +146,23 @@ impl WindowFinder {
                         };
                         windows.push(TransitionWindow {
                             start_secs: seg.start_time_secs.max(search_start),
-                            end_secs: seg.end_time_secs.min(total_duration_secs),
+                            end_secs: seg.end_time_secs.min(effective_end),
                             window_type: w_type,
                             mean_loudness_db: -16.0,
-                            has_vocals: false,
-                            confidence: structure.overall_confidence,
+                            has_vocals: seg.vocal_density > 0.25,
+                            confidence: seg.confidence,
                         });
                     }
                 }
             }
-
-            // 2. Vocal Exit detection: after final vocal phrase ends
-            if let Some(vocals) = tl.vocals()
-                && let Some(last_phrase) = vocals.phrases.last()
-            {
-                let exit_start = last_phrase.decay_end_secs.max(search_start);
-                if exit_start < total_duration_secs {
-                    windows.push(TransitionWindow {
-                        start_secs: exit_start,
-                        end_secs: total_duration_secs,
-                        window_type: WindowType::PostVocalTail,
-                        mean_loudness_db: -18.0,
-                        has_vocals: false,
-                        confidence: vocals.confidence.overall_confidence,
-                    });
-                }
-            }
         }
 
-        // 3. Fallback natural outro window if no structural windows discovered
+        // 4. Fallback natural outro window anchored at effective_end
         if windows.is_empty() {
-            let win_start = (total_duration_secs - 15.0).max(search_start);
+            let win_start = (effective_end - 16.0).max(search_start);
             windows.push(TransitionWindow {
                 start_secs: win_start,
-                end_secs: total_duration_secs,
+                end_secs: effective_end,
                 window_type: WindowType::OutroSection,
                 mean_loudness_db: -16.0,
                 has_vocals: false,
@@ -125,6 +174,7 @@ impl WindowFinder {
     }
 
     /// Discovers candidate entry windows near the beginning of the incoming track.
+    /// Note: `start_secs` is always 0.0 so Deck B never silently skips meaningful opening content.
     pub fn find_incoming_windows(
         timeline: Option<&FeatureTimeline>,
         total_duration_secs: f32,
@@ -135,19 +185,21 @@ impl WindowFinder {
             return windows;
         }
 
-        // Window 1: Natural track start (0.0s) up to 15-30s
         let max_intro = 30.0f32.min(total_duration_secs * 0.40);
 
         if let Some(tl) = timeline {
-            // Check for first sustained vocal entry
-            let first_vocal_entry = tl.vocals().and_then(|v| {
-                v.first_entry.as_ref().map(|e| e.timestamp_secs).or_else(|| v.phrases.first().map(|p| p.start_time_secs))
+            // Prefer first sustained main vocal entry (skipping brief spoken intros/ad-libs when a main phrase follows)
+            let first_main_vocal = tl.vocals().and_then(|v| {
+                v.first_main_entry
+                    .as_ref()
+                    .or(v.first_entry.as_ref())
+                    .map(|e| e.timestamp_secs)
+                    .or_else(|| v.phrases.first().map(|p| p.start_time_secs))
             });
 
-            if let Some(entry_secs) = first_vocal_entry
-                && entry_secs > 1.5
+            if let Some(entry_secs) = first_main_vocal
+                && entry_secs >= 0.8
             {
-                // Pre-vocal instrumental intro window
                 windows.push(TransitionWindow {
                     start_secs: 0.0,
                     end_secs: entry_secs.min(max_intro),
@@ -162,14 +214,15 @@ impl WindowFinder {
             if let Some(structure) = tl.structure()
                 && let Some(first_seg) = structure.segments.first()
                 && first_seg.kind == SegmentKind::Intro
+                && first_seg.end_time_secs >= 1.0
             {
                 windows.push(TransitionWindow {
                     start_secs: 0.0,
                     end_secs: first_seg.end_time_secs.min(max_intro),
                     window_type: WindowType::IntroStart,
                     mean_loudness_db: -16.0,
-                    has_vocals: false,
-                    confidence: structure.overall_confidence,
+                    has_vocals: first_seg.vocal_density > 0.25,
+                    confidence: first_seg.confidence,
                 });
             }
         }
@@ -178,7 +231,7 @@ impl WindowFinder {
         if windows.is_empty() {
             windows.push(TransitionWindow {
                 start_secs: 0.0,
-                end_secs: max_intro.min(15.0),
+                end_secs: max_intro.min(16.0),
                 window_type: WindowType::IntroStart,
                 mean_loudness_db: -16.0,
                 has_vocals: false,

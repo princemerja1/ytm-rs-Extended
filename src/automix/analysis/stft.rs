@@ -115,11 +115,17 @@ impl StftConfig {
 pub struct SpectralFeatures {
     /// Half-wave rectified spectral difference from the previous frame.
     pub spectral_flux: f32,
+    /// Log-compressed low-band (30-250 Hz) onset flux (kick / bass attacks).
+    pub low_band_flux: f32,
+    /// Log-compressed mid-band (250-2500 Hz) onset flux (snare / chord / percussive attacks).
+    pub mid_band_flux: f32,
+    /// Log-compressed broadband spectral flux (SuperFlux-style dynamic compression).
+    pub log_spectral_flux: f32,
     /// Center of mass of the spectrum in Hertz (brightness indicator).
     pub spectral_centroid: f32,
     /// Ratio of geometric to arithmetic mean of spectrum (tonal vs noise).
     pub spectral_flatness: f32,
-    /// High Frequency Content measure (spectral energy weighted by frequency).
+    /// Normalized High Frequency Content measure (scale-matched to spectral flux).
     pub high_frequency_content: f32,
     /// Total spectral frame power.
     pub total_energy: f32,
@@ -203,12 +209,19 @@ impl StftProcessor {
         let mut total_mag = 0.0f32;
         let mut weighted_sum = 0.0f32;
         let mut flux_acc = 0.0f32;
+        let mut log_flux_acc = 0.0f32;
+        let mut low_flux_acc = 0.0f32;
+        let mut mid_flux_acc = 0.0f32;
         let mut hfc_acc = 0.0f32;
         let mut power_sum = 0.0f32;
         let mut log_power_sum = 0.0f32;
 
         let bin_res = self.config.bin_resolution();
         let eps = 1e-9f32;
+        let inv_bins = 1.0 / (bins.max(1) as f32);
+        // Scale-aware log compression factor (~0.05 at n_fft=1024) because realfft magnitudes
+        // are unnormalized (O(n_fft)); avoids over-compressing kicks down to noise-floor level.
+        let log_gamma = 50.0 / (n.max(1) as f32);
 
         for (k, c) in self.complex_spec.iter().enumerate() {
             let mag = (c.re * c.re + c.im * c.im).sqrt();
@@ -218,18 +231,29 @@ impl StftProcessor {
             let freq = k as f32 * bin_res;
             weighted_sum += freq * mag;
 
-            // Half-wave rectified flux
+            // Half-wave rectified linear and log-compressed multi-band spectral flux
             if self.frame_count > 0 {
-                let diff = mag - self.prev_magnitude[k];
+                let prev = self.prev_magnitude[k];
+                let diff = mag - prev;
                 if diff > 0.0 {
                     flux_acc += diff;
+                    // Scale-aware log-magnitude compression ln(1 + gamma*mag) preserves kick/snare dynamic contrast
+                    let log_diff = (1.0 + log_gamma * mag).ln() - (1.0 + log_gamma * prev).ln();
+                    if log_diff > 0.0 {
+                        log_flux_acc += log_diff;
+                        if (30.0..=250.0).contains(&freq) {
+                            low_flux_acc += log_diff;
+                        } else if (250.0..=2500.0).contains(&freq) {
+                            mid_flux_acc += log_diff;
+                        }
+                    }
                 }
             }
 
-            // High Frequency Content: k * |X(k)|^2
+            // Normalized High Frequency Content: (k / N) * |X(k)| (linear scale-matched to flux)
             let power = mag * mag;
             power_sum += power;
-            hfc_acc += (k as f32 + 1.0) * power;
+            hfc_acc += ((k as f32 + 1.0) * inv_bins) * mag;
             log_power_sum += (power + eps).ln();
         }
 
@@ -254,6 +278,9 @@ impl StftProcessor {
 
         SpectralFeatures {
             spectral_flux: flux_acc,
+            low_band_flux: low_flux_acc,
+            mid_band_flux: mid_flux_acc,
+            log_spectral_flux: log_flux_acc,
             spectral_centroid,
             spectral_flatness,
             high_frequency_content: hfc_acc,

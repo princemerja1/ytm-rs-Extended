@@ -57,6 +57,8 @@ fn test_simulated_low_end_category_a_budget() {
         deadline: AnalysisDeadline::with_duration(Duration::from_secs(10)),
         category,
         cancellation_token: cancel,
+        source_offset_secs: 0.0,
+        source_duration_secs: None,
     };
 
     assert!(worker.submit(job));
@@ -116,6 +118,8 @@ fn test_simulated_worker_contention() {
         deadline: AnalysisDeadline::with_duration(Duration::from_secs(5)),
         category: HardwareCategory::CategoryA,
         cancellation_token: cancel,
+        source_offset_secs: 0.0,
+        source_duration_secs: None,
     };
 
     assert!(worker.submit(job));
@@ -158,6 +162,8 @@ fn test_simulated_deadline_expiry_partial_publication() {
         deadline: AnalysisDeadline::with_duration(Duration::from_millis(1)),
         category: HardwareCategory::CategoryA,
         cancellation_token: cancel,
+        source_offset_secs: 0.0,
+        source_duration_secs: None,
     };
 
     assert!(worker.submit(job));
@@ -202,6 +208,8 @@ fn test_simulated_playback_starvation_throttling() {
         deadline: AnalysisDeadline::unlimited(),
         category: HardwareCategory::CategoryB,
         cancellation_token: cancel.clone(),
+        source_offset_secs: 0.0,
+        source_duration_secs: None,
     };
 
     assert!(worker.submit(job));
@@ -269,6 +277,8 @@ fn test_short_track_analysis() {
         deadline: AnalysisDeadline::with_duration(Duration::from_secs(3)),
         category: HardwareCategory::CategoryB,
         cancellation_token: cancel,
+        source_offset_secs: 0.0,
+        source_duration_secs: None,
     };
 
     assert!(worker.submit(job));
@@ -321,6 +331,8 @@ fn test_playback_protection_paused_playback() {
         deadline: AnalysisDeadline::with_duration(Duration::from_secs(2)),
         category: HardwareCategory::CategoryB,
         cancellation_token: cancel,
+        source_offset_secs: 0.0,
+        source_duration_secs: None,
     };
 
     assert!(worker.submit(job));
@@ -359,6 +371,8 @@ fn test_deadline_expiration_during_suspension() {
         deadline: AnalysisDeadline::with_duration(Duration::from_millis(40)),
         category: HardwareCategory::CategoryA,
         cancellation_token: cancel,
+        source_offset_secs: 0.0,
+        source_duration_secs: None,
     };
 
     assert!(worker.submit(job));
@@ -396,6 +410,8 @@ fn test_decoder_failure_during_suspension() {
         deadline: AnalysisDeadline::unlimited(),
         category: HardwareCategory::CategoryB,
         cancellation_token: cancel.clone(),
+        source_offset_secs: 0.0,
+        source_duration_secs: None,
     };
 
     assert!(worker.submit(job));
@@ -427,6 +443,8 @@ fn test_cancellation_during_suspension_bounded_latency() {
         deadline: AnalysisDeadline::unlimited(),
         category: HardwareCategory::CategoryB,
         cancellation_token: cancel.clone(),
+        source_offset_secs: 0.0,
+        source_duration_secs: None,
     };
 
     assert!(worker.submit(job));
@@ -506,6 +524,8 @@ fn bench_phase2_profiles_a_through_h() {
             deadline: AnalysisDeadline::unlimited(),
             category: cat,
             cancellation_token: cancel,
+            source_offset_secs: 0.0,
+            source_duration_secs: None,
         };
 
         worker.submit(job);
@@ -628,6 +648,8 @@ fn test_simulated_500_job_submission_cancellation_stress() {
             deadline: AnalysisDeadline::with_duration(Duration::from_millis(500)),
             category,
             cancellation_token: cancel_token.clone(),
+            source_offset_secs: 0.0,
+            source_duration_secs: None,
         };
 
         worker.submit(job);
@@ -716,6 +738,8 @@ fn test_process_affinity_restriction_simulation() {
                 deadline: AnalysisDeadline::with_duration(Duration::from_secs(10)),
                 category: HardwareCategory::CategoryA,
                 cancellation_token: cancel,
+                source_offset_secs: 0.0,
+                source_duration_secs: None,
             };
 
             worker.submit(job);
@@ -753,6 +777,8 @@ fn test_process_affinity_restriction_simulation() {
                 deadline: AnalysisDeadline::with_duration(Duration::from_secs(10)),
                 category: HardwareCategory::CategoryB,
                 cancellation_token: cancel,
+                source_offset_secs: 0.0,
+                source_duration_secs: None,
             };
 
             worker.submit(job);

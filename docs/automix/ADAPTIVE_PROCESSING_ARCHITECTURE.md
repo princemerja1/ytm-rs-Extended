@@ -31,39 +31,39 @@ The feature extraction pipeline operates in three distinct stages:
  └── Silence & Fade Detection (Lead-in, lead-out, breakdown boundaries)
          │  (Published immediately; transition planner can proceed if deadline tight)
          ▼
-[Level 2: Rhythmic, Vocal, Structural & Harmonic Characterization]
- ├── Onset Detection Function & Transient Peak Picking
- ├── Multi-Band Novelty & 50-220 BPM Comb Filterbank Resonance (Tactus Prior @ 124 BPM)
- ├── Dan Ellis Dynamic Programming Adaptive Beat Tracking & Missing Beat Interpolation
+[Level 2: Rhythmic, Vocal, Structural & Harmonic Characterization (Phase 6.2)]
+ ├── Multi-Band Log-Compressed Onset Detection (Normalized HFC + Bin-Balanced Low/Mid/Full Flux)
+ ├── Multi-Band Novelty & 50-220 BPM 4×-Horizon Comb Filterbank (Flat-Top Super-Gaussian Prior @ 120 BPM)
+ ├── Dan Ellis DP Beat Tracking (±1-Frame Parabolic Refinement + Beatless Intro Inferred Tagging)
  ├── Metric Hypothesis Testing (4/4, 3/4, 6/8, 5/4, 7/8, Unknown)
  ├── Downbeat Phase Alignment (Bass Kick, Chroma Distance & Measure Boundaries)
- ├── Sub-band NSDF Harmonicity (80-800 Hz), Formants & Vibrato Tracking (4.0-7.5 Hz)
- ├── Bayesian Categorical Vocal Activity Detection & Continuous Phrase Modeling
- ├── Beat-Synchronous Self-Similarity, Foote Novelty Snapping & Semantic Section Segmentation
+ ├── Sub-band NSDF Harmonicity (80-800 Hz), Live Per-Frame Formants, Vibrato (4.0-7.5 Hz) & HPF Mid/Side
+ ├── Bayesian Vocal Activity Detection, Bounded <=300ms Phrase Bridge & Sustained Main Entry (>=1.5s)
+ ├── Beat-Synchronous Self-Similarity, Foote Novelty Snapping & Evidence-Weighted Section Segmentation
  ├── Reference Pitch Tuning Estimation (Parabolic Peak Interpolation, Cents Offset)
  ├── 12-Semitone HPCP Chroma with Harmonic Weighting (1/h) & Tuning Compensation
+ ├── 4×-Decimated 1024-pt Bass FFT (~5.38 Hz/bin + Parabolic Sub-Bin) for Sub-Hz Bass Pitch & Clash Detection
  ├── 24-Key Global & Regional Key Estimation (Blended KS + Modern Temperley Profiles)
  ├── Camelot Wheel & Open Key Bidirectional Circular Mapping
- ├── 10-Chord Template Recognition with Temporal Median Smoothing & Bass Confirmation
- ├── Melodic Pitch Evidence & Interval Consonance Scoring
- ├── Plomp-Levelt Psychoacoustic Roughness & Dissonance Evaluation
- ├── Dominant Bassline Frequency, Low-End Occupancy & Semitone Clash Detection
+ ├── 10-Chord Template Recognition with Temporal Median Smoothing & Per-Frame Bass Confirmation
+ ├── Window-Scoped Melodic Pitch Evidence & Interval Consonance Scoring
+ ├── Plomp-Levelt Psychoacoustic Roughness & Envelope-Weighted Local Overlap Harmony (85% Local / 15% Global)
  └── Macro/Micro Energy Trajectories, Loudness Delta & Frequency Congestion Evaluation
+         │  (All timestamps preserve absolute `source_offset_secs`; `frame_at_time` never clamps out-of-range)
+         ▼
+[Complete Analysis Publication (Role-Scoped: Incoming 30-60s Intro | Outgoing 30-60s Outro)]
          │
          ▼
-[Complete Analysis Publication]
-         │
-         ▼
-[Phase 6: Adaptive Intelligent Transition Planner]
- ├── Candidate Generation (WindowFinder & DurationSelector)
- ├── Multi-Objective Scoring (Rhythm, Harmony, Vocals, Energy, Naturalness)
+[Phase 6.2: Adaptive Intelligent Transition Planner & Progressive Controller]
+ ├── Music-Anchored Candidate Generation (Beat/Downbeat Snap, Pre-Vocal Intro, Sub-Second & Intentional Gapless)
+ ├── Duration-Independent Multi-Objective Scoring (Rhythm, Phrase, Gain-Weighted Vocals, Local Harmony, Weighted Bass)
  ├── Physical Constraint & Capability Gate (Phase 1-5 Baseline Verification)
- └── Atomic Schedule Handoff (Sample-Accurate Output-Clock Frame Anchor)
+ └── Same-Feature-Set Re-Evaluation + Hysteresis (+0.04) + Active/Imminent (<150ms) Protection
 ```
 
-### 2.1 Explicit Feature Availability
+### 2.1 Explicit Feature Availability & Source Coverage (Phase 6.2)
 
-Missing features are never populated with fake default numbers (e.g., BPM = 0.0 or loudness = 0.0). Feature availability is explicitly exposed via `FeatureAvailability`:
+Missing features and uncovered time ranges are never populated with fake default numbers or silently clamped frames. Feature availability is explicitly exposed via `FeatureAvailability` and `FeatureTimeline::covers_time(t)` / `coverage_ratio(start, end)`:
 
 ```rust
 pub struct FeatureAvailability {
@@ -77,10 +77,6 @@ pub struct FeatureAvailability {
     pub vocals: bool,
     pub structure: bool,
     pub harmony: bool,
-}
-    pub rhythm: bool,
-    pub vocals: bool,
-    pub structure: bool,
 }
 ```
 

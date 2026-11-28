@@ -1,6 +1,6 @@
 # ==============================================================================
 # YTM-RS Extended - Intelligent AutoMix Developer Listening Test Launcher
-# Phase 6.1: Real-World Listening Validation & Audit
+# Phase 6.2: Real-World Musical Intelligence Accuracy & Transition Re-Evaluation
 # ==============================================================================
 
 [CmdletBinding()]
@@ -47,6 +47,8 @@ if ($BuildRelease) {
     Write-Host "[BUILD] Compiling release executable..." -ForegroundColor Cyan
     $tc = "$env:USERPROFILE\.rustup\toolchains\stable-x86_64-pc-windows-msvc\bin"
     $env:PATH = "$tc;$env:PATH"
+    $env:CARGO_PROFILE_RELEASE_LTO = "off"
+    $env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS = "16"
     & cargo build --release --locked
     if ($LASTEXITCODE -ne 0) {
         Write-Host "[ERROR] Build failed." -ForegroundColor Red
@@ -114,11 +116,11 @@ function Launch-Ytm {
 function Show-Menu {
     Clear-Host
     Write-Host "===================================================================" -ForegroundColor Cyan
-    Write-Host "  YTM-RS Extended - Phase 6.1 Real-World Listening Validation Menu" -ForegroundColor Cyan
+    Write-Host "  YTM-RS Extended - Phase 6.2 Real-World Listening Validation Menu" -ForegroundColor Cyan
     Write-Host "===================================================================" -ForegroundColor Cyan
     Write-Host " 1. Original Playback (Mode A)        - Upstream gapless, AutoMix disabled"
     Write-Host " 2. Fixed Crossfade (Mode B)          - Conventional 5-second fixed crossfade"
-    Write-Host " 3. Intelligent AutoMix (Mode C)      - Phase 6 native analysis & musical scoring"
+    Write-Host " 3. Intelligent AutoMix (Mode C)      - Phase 6.2 musical analysis & adaptive planner"
     Write-Host " 4. Open Listening-Test Logs Folder   - View transition logs & diagnostic reports"
     Write-Host " 5. Exit"
     Write-Host "===================================================================" -ForegroundColor Cyan

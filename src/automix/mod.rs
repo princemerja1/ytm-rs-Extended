@@ -22,8 +22,11 @@ pub mod decoder;
 pub mod diagnostics;
 pub mod mixer;
 pub mod planner;
+pub mod preview;
 pub mod transition;
 
+#[cfg(test)]
+mod phase6_2_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

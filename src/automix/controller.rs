@@ -242,7 +242,13 @@ impl AutoMixController {
             && let Some(worker) = &self.analysis_worker
             && let Some(s) = shared.as_ref()
         {
-            spawn_analysis_feeder(worker.sender(), generation, s.clone(), cancel);
+            spawn_analysis_feeder(
+                worker.sender(),
+                generation,
+                s.clone(),
+                cancel,
+                FeederRole::Outgoing { start_source_ms, duration_ms },
+            );
         }
 
         let _ = self.channels.cmd_tx.send(MixerCmd::LoadPrimary {
@@ -313,7 +319,13 @@ impl AutoMixController {
             && let Some(worker) = &self.analysis_worker
             && let Some(s) = shared.as_ref()
         {
-            spawn_analysis_feeder(worker.sender(), generation, s.clone(), cancel);
+            spawn_analysis_feeder(
+                worker.sender(),
+                generation,
+                s.clone(),
+                cancel,
+                FeederRole::Incoming { duration_ms: dur_ms },
+            );
         }
 
         let _ = self.channels.cmd_tx.send(MixerCmd::LoadSecondary {
@@ -365,8 +377,21 @@ impl AutoMixController {
     }
 
     /// Attempt to re-plan with newly arrived musical analysis before transition start frame.
+    ///
+    /// Progressive replacement policy (Phase 6.2):
+    /// 1. Never modify an already-executing (`Transitioning`/`Committed`) or imminent transition.
+    /// 2. Re-evaluate the incumbent plan using the SAME new feature set as candidate plans.
+    /// 3. Allow immediate safety-critical fallback if incumbent becomes infeasible or buffer starves.
+    /// 4. Allow musically justified replacement (including shorter fade or GaplessHandoff) when new
+    ///    evidence establishes the incumbent is musically unsuitable (`score < 0.50`).
+    /// 5. Apply replacement hysteresis (`+0.04`) between healthy feasible plans to prevent thrashing.
     pub fn try_replan_intelligent_schedule(&mut self) -> bool {
         if self.config.force_fixed {
+            return false;
+        }
+        // Protect already executing transitions (only safe cancellation may interrupt active overlap)
+        if matches!(self.sm.state(), TransitionState::Transitioning | TransitionState::Committed) {
+            log::debug!("automix: [PLAN_RETAINED] Transition already executing ({:?})", self.sm.state());
             return false;
         }
         let out_gen = self.primary.generation;
@@ -376,80 +401,75 @@ impl AutoMixController {
         }
         let cur_clock = self.rendered_frames();
         if let Some(armed) = &self.armed_schedule {
-            // Require at least 100ms headroom before transition start
-            let margin = self.format.frames_for_duration(Duration::from_millis(100));
+            // Require at least 150ms headroom before transition start to safely replace
+            let margin = self.format.frames_for_duration(Duration::from_millis(150));
             if cur_clock + margin >= armed.start_frame {
                 log::debug!("automix: [PLAN_RETAINED] Past replan margin (clock={}, start={})", cur_clock, armed.start_frame);
                 return false;
             }
         }
-        if let Some((new_sched, plan)) = self.compute_intelligent_schedule(out_gen, in_gen) {
-            // Plan replacement & stability rules:
-            if let Some(incumbent) = &self.armed_plan {
-                // Rule 1: Never replace an incumbent musical blend with a near-zero gapless cut unless physically unsafe
-                if incumbent.duration_secs >= 1.0 && plan.style == crate::automix::planner::styles::TransitionStyle::GaplessHandoff {
-                    log::info!(
-                        "automix: [PLAN_RETAINED] Retaining incumbent musical blend {} (dur={:.2}s, score={:.2}) over gapless fallback",
-                        incumbent.style.as_str(),
-                        incumbent.duration_secs,
-                        incumbent.scores.overall_score
-                    );
-                    return false;
-                }
 
-                // Rule 2: If incumbent is already a Ready plan, candidate must have equal or higher score
-                if incumbent.status == crate::automix::planner::types::PlanStatus::Ready
-                    && plan.scores.overall_score < incumbent.scores.overall_score
-                {
-                    log::info!(
-                        "automix: [PLAN_RETAINED] Retaining incumbent plan {} (score={:.2}) - candidate {} (score={:.2}) is lower",
-                        incumbent.style.as_str(),
-                        incumbent.scores.overall_score,
-                        plan.style.as_str(),
-                        plan.scores.overall_score
-                    );
-                    return false;
-                }
-            }
+        let Some(ctx) = self.build_transition_context(out_gen, in_gen) else {
+            return false;
+        };
+        let planner = crate::automix::planner::TransitionPlanner::new();
+        let candidate = planner.plan(&ctx);
+        if !candidate.is_currently_executable() || candidate.output_duration_frames == 0 {
+            return false;
+        }
 
-            let replacement_reason = if let Some(incumbent) = &self.armed_plan {
-                format!(
-                    "Upgraded from {} (score={:.2}) to {} (score={:.2})",
-                    incumbent.style.as_str(),
+        let replacement_reason = if let Some(incumbent) = &self.armed_plan {
+            // Re-evaluate incumbent under the EXACT SAME new feature context!
+            let reeval = planner.reevaluate_plan(incumbent, &ctx);
+            let inc_score = reeval.scores.overall_score;
+            let cand_score = candidate.scores.overall_score;
+            let safety_override = reeval.scores.feasibility_score < 0.50
+                || matches!(ctx.buffer_health, crate::automix::planner::context::BufferHealth::Starved);
+            let incumbent_unsuitable = inc_score < 0.50 && cand_score > inc_score + 0.02;
+            let hysteresis_met = cand_score >= inc_score + 0.04;
+
+            if !safety_override && !incumbent_unsuitable && !hysteresis_met {
+                log::info!(
+                    "automix: [PLAN_RETAINED] Incumbent {} re-evaluated score={:.2} (was {:.2}) retained over candidate {} (score={:.2}; hysteresis +0.04)",
+                    reeval.style.as_str(),
+                    inc_score,
                     incumbent.scores.overall_score,
-                    plan.style.as_str(),
-                    plan.scores.overall_score
-                )
-            } else {
-                "Initial intelligent plan armed".to_string()
-            };
-
-            log::info!(
-                "automix: [TRANSITION_ARMED Mode C] {}->{}: style={}, dur={:.2}s, start_frame={}, score={:.2} | reason: {}",
-                out_gen,
-                in_gen,
-                plan.style.as_str(),
-                plan.duration_secs,
-                new_sched.start_frame,
-                plan.scores.overall_score,
-                replacement_reason
-            );
-            if matches!(self.sm.apply(StateEvent::ArmTransition(new_sched)), StepOutcome::Accepted { .. }) {
-                self.armed_schedule = Some(new_sched);
-                self.armed_plan = Some(plan);
-                let _ = self.channels.cmd_tx.send(MixerCmd::ArmTransition(new_sched));
-                return true;
+                    candidate.style.as_str(),
+                    cand_score
+                );
+                // Refresh incumbent metadata/scores with new evidence without disturbing armed schedule
+                self.armed_plan = Some(reeval);
+                return false;
             }
+
+            if safety_override {
+                format!("Safety override: incumbent {} infeasible/starved -> {} (score={:.2})", reeval.style.as_str(), candidate.style.as_str(), cand_score)
+            } else if incumbent_unsuitable {
+                format!("Incumbent {} became unsuitable under new evidence (reeval={:.2}) -> {} (score={:.2})", reeval.style.as_str(), inc_score, candidate.style.as_str(), cand_score)
+            } else {
+                format!("Upgraded {} (reeval={:.2}) -> {} (score={:.2})", reeval.style.as_str(), inc_score, candidate.style.as_str(), cand_score)
+            }
+        } else {
+            "Initial intelligent plan armed".to_string()
+        };
+
+        let new_sched = candidate.to_schedule();
+        Self::log_detailed_decision(&ctx, &candidate, &replacement_reason);
+
+        if matches!(self.sm.apply(StateEvent::ArmTransition(new_sched)), StepOutcome::Accepted { .. }) {
+            self.armed_schedule = Some(new_sched);
+            self.armed_plan = Some(candidate);
+            let _ = self.channels.cmd_tx.send(MixerCmd::ArmTransition(new_sched));
+            return true;
         }
         false
     }
 
-    /// Compute an intelligent transition plan and schedule using the musical feature timelines.
-    fn compute_intelligent_schedule(
+    fn build_transition_context(
         &self,
         out_gen: u64,
         in_gen: u64,
-    ) -> Option<(TransitionSchedule, crate::automix::planner::types::TransitionPlan)> {
+    ) -> Option<crate::automix::planner::context::TransitionContext> {
         if self.config.force_fixed {
             return None;
         }
@@ -474,7 +494,7 @@ impl AutoMixController {
             crate::automix::planner::context::BufferHealth::Healthy
         };
 
-        let ctx = crate::automix::planner::context::TransitionContext {
+        Some(crate::automix::planner::context::TransitionContext {
             outgoing_generation: out_gen,
             incoming_generation: in_gen,
             outgoing_duration_ms: out_dur_ms,
@@ -489,8 +509,64 @@ impl AutoMixController {
             available_prep_time_ms: remaining_ms,
             supported_capabilities: crate::automix::planner::styles::ExecutionCapabilities::phase1_5_baseline(),
             search_budget: crate::automix::planner::context::SearchBudget::Standard,
-        };
+        })
+    }
 
+    /// Structured off-callback developer diagnostic log for an armed intelligent transition plan.
+    fn log_detailed_decision(
+        ctx: &crate::automix::planner::context::TransitionContext,
+        plan: &crate::automix::planner::types::TransitionPlan,
+        reason: &str,
+    ) {
+        let out_range = ctx.outgoing_timeline.as_ref().map_or((0.0, 0.0), |t| (t.analyzed_start_secs(), t.analyzed_end_secs()));
+        let in_range = ctx.incoming_timeline.as_ref().map_or((0.0, 0.0), |t| (t.analyzed_start_secs(), t.analyzed_end_secs()));
+        let out_bpm = ctx.outgoing_timeline.as_ref().and_then(|t| t.rhythm()).map_or(0.0, |r| r.primary_bpm);
+        let in_bpm = ctx.incoming_timeline.as_ref().and_then(|t| t.rhythm()).map_or(0.0, |r| r.primary_bpm);
+        let out_exit = ctx.outgoing_timeline.as_ref().and_then(|t| t.vocals()).and_then(|v| v.final_exit.as_ref()).map_or(-1.0, |e| e.timestamp_secs);
+        let in_entry = ctx.incoming_timeline.as_ref().and_then(|t| t.vocals()).and_then(|v| v.first_main_entry.as_ref().or(v.first_entry.as_ref())).map_or(-1.0, |e| e.timestamp_secs);
+        let out_key = ctx.outgoing_timeline.as_ref().and_then(|t| t.harmony()).and_then(|h| h.camelot_code.as_deref()).unwrap_or("?");
+        let in_key = ctx.incoming_timeline.as_ref().and_then(|t| t.harmony()).and_then(|h| h.camelot_code.as_deref()).unwrap_or("?");
+
+        log::info!(
+            "automix: [TRANSITION_ARMED Mode C] {}->{}: style={}, dur={:.2}s, out=[{:.2}..{:.2}s], in=[{:.2}..{:.2}s], frame={}, score={:.2} (conf={:.2}) | cov=[out:{:.1}..{:.1}s, in:{:.1}..{:.1}s] | rhythm=[bpm:{:.1}->{:.1}, err:{:.3}s, drift:{:.2}b] | vocals=[exit:{:.1}s, entry:{:.1}s, {:?}, s={:.2}] | harm=[key:{}->{}, s={:.2}, bass={:.2}] | reason: {}",
+            ctx.outgoing_generation,
+            ctx.incoming_generation,
+            plan.style.as_str(),
+            plan.duration_secs,
+            plan.outgoing_start_secs,
+            plan.outgoing_end_secs,
+            plan.incoming_start_secs,
+            plan.incoming_end_secs,
+            plan.output_start_frame,
+            plan.scores.overall_score,
+            plan.scores.confidence,
+            out_range.0,
+            out_range.1,
+            in_range.0,
+            in_range.1,
+            out_bpm,
+            in_bpm,
+            plan.alignment.beat_phase_error_secs,
+            plan.alignment.cumulative_drift_beats,
+            out_exit,
+            in_entry,
+            plan.vocal_regime,
+            plan.scores.vocal_score,
+            out_key,
+            in_key,
+            plan.scores.harmonic_score,
+            plan.scores.bass_score,
+            reason
+        );
+    }
+
+    /// Compute an intelligent transition plan and schedule using the musical feature timelines.
+    fn compute_intelligent_schedule(
+        &self,
+        out_gen: u64,
+        in_gen: u64,
+    ) -> Option<(TransitionSchedule, crate::automix::planner::types::TransitionPlan)> {
+        let ctx = self.build_transition_context(out_gen, in_gen)?;
         let planner = crate::automix::planner::TransitionPlanner::new();
         let plan = planner.plan(&ctx);
         if plan.is_currently_executable() && plan.output_duration_frames > 0 {
@@ -641,6 +717,30 @@ impl AutoMixController {
                         self.armed_schedule = None;
                         self.armed_plan = None;
                         self.secondary_pcm_ready_logged = false;
+                        // Newly promoted primary track was previously analyzed only over its opening intro window.
+                        // Trigger bounded outro-window analysis if the track extends beyond the analyzed intro!
+                        if !self.config.force_fixed
+                            && let Some(worker) = &self.analysis_worker
+                            && let Some(s) = self.primary.shared.clone()
+                            && let Some(cancel) = self.primary.cancel_flag.clone()
+                        {
+                            let dur_secs = self.primary.duration_ms as f32 / 1000.0;
+                            let needs_outro = self.primary.timeline.as_ref().is_none_or(|t| {
+                                dur_secs > 10.0 && t.analyzed_end_secs() + 5.0 < dur_secs
+                            });
+                            if needs_outro {
+                                spawn_analysis_feeder(
+                                    worker.sender(),
+                                    self.primary.generation,
+                                    s,
+                                    cancel,
+                                    FeederRole::Outgoing {
+                                        start_source_ms: self.primary_source_ms(),
+                                        duration_ms: self.primary.duration_ms,
+                                    },
+                                );
+                            }
+                        }
                         out.push(ControllerNotice::TransitionCompleted { generation: in_generation });
                     } else {
                         self.channels.diagnostics.stale_events_rejected.fetch_add(1, Ordering::Relaxed);
@@ -708,12 +808,24 @@ impl Drop for AutoMixController {
     }
 }
 
-/// Spawns a background worker to decode audio from a live stream and feed an `AnalysisJob` to the analysis worker.
+/// Determines which musical region of a track the background analysis feeder should capture.
+#[derive(Clone, Copy, Debug)]
+enum FeederRole {
+    /// Outgoing track (Deck A): capture the ending outro window with exact absolute source offset.
+    Outgoing { start_source_ms: u64, duration_ms: u64 },
+    /// Incoming track (Deck B): capture the opening intro window starting at 0.0s (bounded to prefetch).
+    Incoming { duration_ms: u64 },
+}
+
+/// Spawns a bounded background feeder thread to decode ONLY the relevant musical window
+/// (opening window for incoming tracks, ending outro window for outgoing tracks)
+/// and submit an `AnalysisJob` with exact absolute source timestamps (`source_offset_secs`).
 fn spawn_analysis_feeder(
     worker_tx: crossbeam_channel::Sender<crate::automix::analysis::AnalysisJob>,
     generation: u64,
     shared: Arc<Shared>,
     cancel: Arc<AtomicBool>,
+    role: FeederRole,
 ) {
     let _ = std::thread::Builder::new()
         .name(format!("automix-feed-{generation}"))
@@ -721,30 +833,113 @@ fn spawn_analysis_feeder(
             if cancel.load(Ordering::Relaxed) {
                 return;
             }
-            let Ok(mut dec) = crate::stream::decoder(shared, false) else {
+            let category = crate::automix::analysis::HardwareCategory::detect();
+            // Bounded window: 30s (Cat A), 45s (Cat B), 60s (Cat C) — keeps temporary PCM <= ~12-22 MiB
+            let window_secs = category.analysis_window_secs().1;
+            let Ok(mut dec) = crate::stream::decoder(shared.clone(), false) else {
                 return;
             };
             use rodio::Source;
-            let rate = dec.sample_rate().get();
-            let ch = dec.channels().get();
-            // Read up to 240 seconds of audio samples
-            let max_samples = (rate as usize) * (ch as usize) * 240;
-            let mut samples = Vec::with_capacity((rate as usize * ch as usize * 30).min(max_samples));
-            let chunk_frames = 2048;
-            let chunk_size = chunk_frames * (ch as usize);
+            let rate = dec.sample_rate().get().max(1);
+            let ch = dec.channels().get().max(1);
+            let ch_usize = ch as usize;
+            let window_frames = (rate as f32 * window_secs).round() as usize;
+            let window_samples = window_frames * ch_usize;
+            let chunk_frames = 2048usize;
+            let chunk_size = chunk_frames * ch_usize;
             let mut chunk = vec![0.0f32; chunk_size];
 
-            while !cancel.load(Ordering::Relaxed) && samples.len() < max_samples {
-                let mut got = 0;
-                for s in dec.by_ref().take(chunk_size) {
-                    chunk[got] = s;
-                    got += 1;
+            let (samples, source_offset_secs, source_duration_secs) = match role {
+                FeederRole::Incoming { duration_ms } => {
+                    let dur_opt = if duration_ms > 0 { Some(duration_ms as f32 / 1000.0) } else { None };
+                    let mut buf = Vec::with_capacity(window_samples.min((rate as usize) * ch_usize * 45));
+                    while !cancel.load(Ordering::Relaxed) && buf.len() < window_samples {
+                        let mut got = 0;
+                        for s in dec.by_ref().take(chunk_size) {
+                            chunk[got] = s;
+                            got += 1;
+                        }
+                        if got == 0 {
+                            break;
+                        }
+                        buf.extend_from_slice(&chunk[..got]);
+                    }
+                    (buf, 0.0f32, dur_opt)
                 }
-                if got == 0 {
-                    break;
+                FeederRole::Outgoing { start_source_ms, duration_ms } => {
+                    let dur_secs = if duration_ms > 0 {
+                        duration_ms as f32 / 1000.0
+                    } else if shared.duration_ms > 0 {
+                        shared.duration_ms as f32 / 1000.0
+                    } else {
+                        0.0
+                    };
+                    let dur_opt = if dur_secs > 0.0 { Some(dur_secs) } else { None };
+                    let start_secs = start_source_ms as f32 / 1000.0;
+                    // Desired start of ending analysis window: final `window_secs`, clamped by seek position
+                    let target_start_secs = if dur_secs > window_secs + 5.0 {
+                        (dur_secs - window_secs).max(start_secs)
+                    } else {
+                        start_secs
+                    };
+
+                    // Attempt fast direct seek first (works on Opus & seekable streams without scanning)
+                    let seeked_offset = if target_start_secs > 1.0
+                        && dec.try_seek(Duration::from_secs_f32(target_start_secs)).is_ok()
+                    {
+                        Some(target_start_secs)
+                    } else {
+                        None
+                    };
+
+                    if let Some(off) = seeked_offset {
+                        let mut buf = Vec::with_capacity(window_samples);
+                        let max_read = window_samples + (rate as usize) * ch_usize * 5;
+                        while !cancel.load(Ordering::Relaxed) && buf.len() < max_read {
+                            let mut got = 0;
+                            for s in dec.by_ref().take(chunk_size) {
+                                chunk[got] = s;
+                                got += 1;
+                            }
+                            if got == 0 {
+                                break;
+                            }
+                            buf.extend_from_slice(&chunk[..got]);
+                        }
+                        (buf, off, dur_opt)
+                    } else {
+                        // Sequential bounded rolling ring buffer: keeps ONLY the final `window_secs` in RAM!
+                        // Cap total scan at 420s (7 min) to avoid scanning multi-hour mixes/podcasts.
+                        let max_scan_frames = (rate as u64) * 420;
+                        let mut ring = std::collections::VecDeque::<f32>::with_capacity(window_samples + chunk_size);
+                        let mut total_frames_read: u64 = 0;
+
+                        while !cancel.load(Ordering::Relaxed) && total_frames_read < max_scan_frames {
+                            let mut got = 0;
+                            for s in dec.by_ref().take(chunk_size) {
+                                chunk[got] = s;
+                                got += 1;
+                            }
+                            if got == 0 {
+                                break;
+                            }
+                            let got_frames = got / ch_usize;
+                            total_frames_read += got_frames as u64;
+                            ring.extend(&chunk[..got]);
+                            if ring.len() > window_samples {
+                                let excess = ring.len() - window_samples;
+                                ring.drain(..excess);
+                            }
+                        }
+
+                        let retained_frames = (ring.len() / ch_usize) as u64;
+                        let offset_frames = total_frames_read.saturating_sub(retained_frames);
+                        let offset_secs = offset_frames as f32 / rate as f32;
+                        let buf: Vec<f32> = ring.into();
+                        (buf, offset_secs, dur_opt)
+                    }
                 }
-                samples.extend_from_slice(&chunk[..got]);
-            }
+            };
 
             if cancel.load(Ordering::Relaxed) || samples.is_empty() {
                 return;
@@ -757,8 +952,10 @@ fn spawn_analysis_feeder(
                 sample_rate: rate,
                 target_level: crate::automix::analysis::AnalysisLevel::Level2,
                 deadline: crate::automix::analysis::AnalysisDeadline::with_duration(Duration::from_secs(45)),
-                category: crate::automix::analysis::HardwareCategory::detect(),
+                category,
                 cancellation_token: cancel,
+                source_offset_secs,
+                source_duration_secs,
             };
             let _ = worker_tx.send(job);
         });

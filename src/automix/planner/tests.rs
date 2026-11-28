@@ -247,7 +247,8 @@ fn create_mock_timeline(
     timeline.set_vocals(VocalAnalysis {
         frames: v_frames,
         phrases,
-        first_entry,
+        first_entry: first_entry.clone(),
+        first_main_entry: first_entry,
         final_exit,
         instrumental_windows: Vec::new(),
         confidence: VocalConfidence {

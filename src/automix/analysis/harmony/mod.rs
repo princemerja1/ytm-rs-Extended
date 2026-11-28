@@ -119,15 +119,37 @@ impl HarmonicAnalyzer {
         harmonicity_weights: &[f32],
         frame_duration_secs: f32,
     ) -> HarmonicAnalysis {
+        self.analyze_with_bass(timeline, energy_frames, peaks_per_frame, None, harmonicity_weights, frame_duration_secs)
+    }
+
+    /// Analyzes harmonic, melodic, and energy primitives with optional high-resolution
+    /// decimated bass peak evidence `(freq_hz, mag)` per frame for accurate low-end pitch tracking.
+    pub fn analyze_with_bass(
+        &self,
+        timeline: &FeatureTimeline,
+        energy_frames: &[EnergyFrame],
+        peaks_per_frame: &[Vec<(f32, f32)>],
+        highres_bass_per_frame: Option<&[(f32, f32)]>,
+        harmonicity_weights: &[f32],
+        frame_duration_secs: f32,
+    ) -> HarmonicAnalysis {
+        let source_offset = timeline.source_offset_secs();
+        let frames = timeline.frames();
+
         // 1. Tuning offset estimation
         let tuning_estimator = TuningEstimator::default();
         let tuning = tuning_estimator.estimate(peaks_per_frame, harmonicity_weights);
+        let tuning_shift_semitones = if tuning.is_valid {
+            -tuning.offset_cents / 100.0
+        } else {
+            0.0
+        };
 
         // 2. Aggregate chroma across active musical frames
         let mut sum_chroma = [0.0f32; 12];
         let mut tonal_frames_count = 0usize;
 
-        for frame in timeline.frames() {
+        for frame in frames {
             let h = harmonicity_weights.get(frame.frame_index as usize).copied().unwrap_or(0.5);
             if h >= 0.20 && frame.loudness_db > -60.0 {
                 for (i, val) in sum_chroma.iter_mut().enumerate() {
@@ -154,7 +176,7 @@ impl HarmonicAnalyzer {
         let global_key = key_candidates.first().cloned();
 
         let (camelot_code, open_key_code) = if let Some(ref top) = global_key {
-            if top.correlation >= 0.35 {
+            if top.correlation >= 0.35 && top.confidence >= 0.25 {
                 let cam = CamelotCode::from_key(top.key);
                 (cam.map(|c| c.as_str().to_string()), cam.map(|c| c.as_open_key_str().to_string()))
             } else {
@@ -164,29 +186,78 @@ impl HarmonicAnalyzer {
             (None, None)
         };
 
-        // 4. Regional Key & Modulation Tracking
-        let chroma_frames: Vec<ChromaVector> = timeline.frames().iter().map(|f| f.chroma).collect();
-        let regional_keys = self.modulation_analyzer.analyze_regional_keys(&chroma_frames, frame_duration_secs);
+        // 4. Regional Key & Modulation Tracking (shifted to absolute source timestamps)
+        let chroma_frames: Vec<ChromaVector> = frames.iter().map(|f| f.chroma).collect();
+        let mut regional_keys = self.modulation_analyzer.analyze_regional_keys(&chroma_frames, frame_duration_secs);
+        for rk in &mut regional_keys {
+            rk.start_secs += source_offset;
+            rk.end_secs += source_offset;
+        }
 
-        // 5. Chord Recognition per Frame/Segment
-        let mut frame_chords = Vec::with_capacity(timeline.frames().len());
-        for frame in timeline.frames() {
-            let chord = self.chord_recognizer.recognize(&frame.chroma, None);
+        // 5. Bass Pitch Evidence (computed before chord recognition so bass root informs chords!)
+        let mut bass_notes = Vec::with_capacity(frames.len());
+        let mut frame_bass_pc: Vec<Option<u8>> = vec![None; frames.len()];
+
+        for i in 0..frames.len() {
+            let ts = frames[i].timestamp_secs;
+            let best_bass = if let Some(hr) = highres_bass_per_frame.and_then(|s| s.get(i).copied())
+                && hr.0 >= 32.0
+                && hr.0 <= 250.0
+                && hr.1 > 1e-4
+            {
+                hr
+            } else if let Some(peaks) = peaks_per_frame.get(i) {
+                let mut best = (0.0f32, 0.0f32);
+                for &(freq, mag) in peaks {
+                    if (32.0..=250.0).contains(&freq) && mag > best.1 {
+                        best = (freq, mag);
+                    }
+                }
+                best
+            } else {
+                (0.0, 0.0)
+            };
+
+            if best_bass.1 > 1e-4 && frames[i].loudness_db > -55.0 {
+                let midi = TuningEstimator::hz_to_midi(best_bass.0) + tuning_shift_semitones;
+                let pc = ((midi.round() as i32).rem_euclid(12)) as u8;
+                let is_tonal = harmonicity_weights.get(i).copied().unwrap_or(0.0) >= 0.30;
+                let bass_ratio = frames[i].bass_ratio;
+                let conf = ((best_bass.1 * 3.0).min(0.75) + bass_ratio * 0.25).clamp(0.0, 1.0);
+                if is_tonal && conf >= 0.25 {
+                    frame_bass_pc[i] = Some(pc);
+                }
+
+                bass_notes.push(BassPitchEvidence {
+                    timestamp_secs: ts,
+                    pitch_hz: best_bass.0,
+                    pitch_class: pc,
+                    energy: best_bass.1,
+                    confidence: conf,
+                    is_tonal,
+                });
+            }
+        }
+
+        // 6. Chord Recognition per Frame/Segment (informed by bass pitch class!)
+        let mut frame_chords = Vec::with_capacity(frames.len());
+        for (i, frame) in frames.iter().enumerate() {
+            let chord = self.chord_recognizer.recognize(&frame.chroma, frame_bass_pc[i]);
             frame_chords.push(chord);
         }
 
         // Apply temporal median smoothing (window radius 3 frames ~ 70-100 ms)
         let smoothed_chords = ChordRecognizer::smooth_chords(&frame_chords, 3);
 
-        // Compress consecutive identical chords into segments
+        // Compress consecutive identical chords into segments with absolute source timestamps
         let mut chord_segments = Vec::new();
         if !smoothed_chords.is_empty() {
-            let mut seg_start = 0.0f32;
+            let mut seg_start = frames.first().map(|f| f.timestamp_secs).unwrap_or(source_offset);
             let mut current_chord = smoothed_chords[0];
 
             for (i, &chord) in smoothed_chords.iter().enumerate().skip(1) {
                 if chord.root != current_chord.root || chord.kind != current_chord.kind {
-                    let end_secs = i as f32 * frame_duration_secs;
+                    let end_secs = frames.get(i).map(|f| f.timestamp_secs).unwrap_or(source_offset + i as f32 * frame_duration_secs);
                     chord_segments.push(ChordSegment {
                         start_secs: seg_start,
                         end_secs,
@@ -197,17 +268,19 @@ impl HarmonicAnalyzer {
                 }
             }
 
+            let final_end = timeline.analyzed_end_secs().max(seg_start + frame_duration_secs);
             chord_segments.push(ChordSegment {
                 start_secs: seg_start,
-                end_secs: timeline.frames().len() as f32 * frame_duration_secs,
+                end_secs: final_end,
                 chord: current_chord,
             });
         }
 
-        // 6. Dominant Melodic Pitch Evidence
+        // 7. Dominant Melodic Pitch Evidence (with absolute source timestamps and tuning shift)
         let mut dominant_melodies = Vec::with_capacity(peaks_per_frame.len());
+        let mut prev_midi: Option<(f32, f32)> = None;
         for (i, peaks) in peaks_per_frame.iter().enumerate() {
-            let ts = i as f32 * frame_duration_secs;
+            let ts = frames.get(i).map(|f| f.timestamp_secs).unwrap_or(source_offset + i as f32 * frame_duration_secs);
             // Find highest peak in melodic range (150 - 2000 Hz)
             let mut best_peak = (0.0f32, 0.0f32);
             for &(freq, mag) in peaks {
@@ -217,49 +290,29 @@ impl HarmonicAnalyzer {
             }
 
             if best_peak.1 > 1e-4 {
-                let midi = TuningEstimator::hz_to_midi(best_peak.0);
-                let pc = (midi.round() as usize) % 12;
+                let midi = TuningEstimator::hz_to_midi(best_peak.0) + tuning_shift_semitones;
+                let pc = ((midi.round() as i32).rem_euclid(12)) as u8;
                 let cents = TuningEstimator::midi_to_cents_deviation(midi);
                 let is_vocal = timeline.vocals().map(|v| {
                     v.frames.get(i).map(|vf| vf.state == crate::automix::analysis::vocals::VocalActivityState::VocalLikely).unwrap_or(false)
                 }).unwrap_or(false);
 
+                let contour_slope = if let Some((prev_t, prev_m)) = prev_midi {
+                    let dt = (ts - prev_t).max(1e-3);
+                    if dt < 0.25 { ((midi - prev_m) / dt).clamp(-24.0, 24.0) } else { 0.0 }
+                } else {
+                    0.0
+                };
+                prev_midi = Some((ts, midi));
+
                 dominant_melodies.push(MelodicPitchEvidence {
                     timestamp_secs: ts,
                     pitch_hz: best_peak.0,
-                    pitch_class: pc as u8,
+                    pitch_class: pc,
                     cents_deviation: cents,
                     confidence: (best_peak.1 * 5.0).min(1.0),
                     is_vocal_associated: is_vocal,
-                    contour_slope: 0.0,
-                });
-            }
-        }
-
-        // 7. Bass Pitch Evidence
-        let mut bass_notes = Vec::with_capacity(peaks_per_frame.len());
-        for (i, peaks) in peaks_per_frame.iter().enumerate() {
-            let ts = i as f32 * frame_duration_secs;
-            // Find dominant peak in bass range (30 - 250 Hz)
-            let mut best_bass = (0.0f32, 0.0f32);
-            for &(freq, mag) in peaks {
-                if (30.0..=250.0).contains(&freq) && mag > best_bass.1 {
-                    best_bass = (freq, mag);
-                }
-            }
-
-            if best_bass.1 > 1e-4 {
-                let midi = TuningEstimator::hz_to_midi(best_bass.0);
-                let pc = (midi.round() as usize) % 12;
-                let is_tonal = harmonicity_weights.get(i).copied().unwrap_or(0.0) >= 0.35;
-
-                bass_notes.push(BassPitchEvidence {
-                    timestamp_secs: ts,
-                    pitch_hz: best_bass.0,
-                    pitch_class: pc as u8,
-                    energy: best_bass.1,
-                    confidence: (best_bass.1 * 4.0).min(1.0),
-                    is_tonal,
+                    contour_slope,
                 });
             }
         }
@@ -274,7 +327,7 @@ impl HarmonicAnalyzer {
         } else {
             0.0
         };
-        let tonal_coverage = (tonal_frames_count as f32 / timeline.frames().len().max(1) as f32).clamp(0.0, 1.0);
+        let tonal_coverage = (tonal_frames_count as f32 / frames.len().max(1) as f32).clamp(0.0, 1.0);
 
         let confidence = HarmonicConfidence::new(key_conf, chord_conf, &tuning, tonal_coverage);
 

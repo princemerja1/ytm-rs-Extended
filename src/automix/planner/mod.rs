@@ -39,13 +39,65 @@ impl TransitionPlanner {
         Self
     }
 
+    /// Re-evaluates an existing incumbent plan using newly arrived musical features in `context`,
+    /// ensuring fair apple-to-apple comparison between the incumbent and replacement candidates.
+    pub fn reevaluate_plan(&self, incumbent: &TransitionPlan, context: &TransitionContext) -> TransitionPlan {
+        let out_dur_secs = context.outgoing_duration_ms as f32 / 1000.0;
+        let out_tl = context.outgoing_timeline.as_deref();
+        let in_tl = context.incoming_timeline.as_deref();
+        let effective_out_end = windows::WindowFinder::effective_outgoing_end(out_tl, out_dur_secs);
+        let is_cold_ending = out_tl
+            .and_then(|t| t.boundaries())
+            .is_some_and(|b| b.fade_out_secs < 0.8 && b.lead_out_silence_secs >= 0.35);
+        let bpm_a = out_tl.and_then(|t| t.rhythm()).filter(|r| r.confidence.is_rhythmic).map(|r| r.primary_bpm);
+        let bpm_b = in_tl.and_then(|t| t.rhythm()).filter(|r| r.confidence.is_rhythmic).map(|r| r.primary_bpm);
+        let avg_bpm = match (bpm_a, bpm_b) {
+            (Some(a), Some(b)) => Some((a + b) * 0.50),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        };
+
+        let mut reeval = CandidateGenerator::build_and_score_plan(
+            incumbent.plan_id,
+            incumbent.style,
+            incumbent.envelope,
+            incumbent.outgoing_start_secs,
+            incumbent.outgoing_end_secs,
+            incumbent.incoming_start_secs,
+            incumbent.incoming_end_secs,
+            effective_out_end,
+            is_cold_ending,
+            bpm_a,
+            bpm_b,
+            avg_bpm,
+            "incumbent-reeval",
+            context,
+        );
+        // Preserve original armed output start frame so re-evaluation doesn't jitter clock anchors
+        reeval.output_start_frame = incumbent.output_start_frame;
+        if constraints::ConstraintValidator::validate(&reeval, context).is_err() {
+            reeval.scores.feasibility_score = 0.0;
+            reeval.status = types::PlanStatus::Cancelled;
+        }
+        reeval
+    }
+
     /// Plans a music-dependent transition for the given contextual conditions.
     ///
     /// Evaluates candidate opportunities, scores all musical dimensions, enforces
     /// hard execution constraints, and selects the optimal plan or clean fallback.
     pub fn plan(&self, context: &TransitionContext) -> TransitionPlan {
         // 1. Generate bounded candidate plans
-        let candidates = CandidateGenerator::generate_candidates(context);
+        let mut candidates = CandidateGenerator::generate_candidates(context);
+
+        // Sort descending for clean top-5 diagnostic reporting
+        candidates.sort_by(|a, b| {
+            b.scores
+                .overall_score
+                .partial_cmp(&a.scores.overall_score)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
 
         log::info!(
             "automix: [PLANNER_EVAL] Evaluated {} candidates (out_gen={}, in_gen={}, out_pos={:.1}s/{:.1}s, in_dur={:.1}s, budget={:?})",
@@ -58,7 +110,12 @@ impl TransitionPlanner {
             context.search_budget
         );
 
-        for (idx, cand) in candidates.iter().take(5).enumerate() {
+        for (idx, cand) in candidates
+            .iter()
+            .filter(|c| constraints::ConstraintValidator::validate(c, context).is_ok() && c.is_currently_executable())
+            .take(5)
+            .enumerate()
+        {
             log::info!("automix: [CANDIDATE #{}] {}", idx + 1, diagnostics::PlannerDiagnostics::format_summary(cand));
         }
 

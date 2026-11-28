@@ -77,20 +77,22 @@ impl StructuralSegmentClassifier {
         timeline: &FeatureTimeline,
         vocals: Option<&VocalAnalysis>,
     ) -> Vec<StructuralSegment> {
-        let total_duration = timeline.duration_secs();
+        let analyzed_start = timeline.analyzed_start_secs();
+        let analyzed_end = timeline.analyzed_end_secs();
+        let total_duration = (analyzed_end - analyzed_start).max(0.0);
         if total_duration <= 0.0 {
             return Vec::new();
         }
 
-        // Collect section division timestamps
+        // Collect section division timestamps in absolute source time
         let mut split_times = Vec::with_capacity(boundaries.len() + 2);
-        split_times.push(0.0f32);
+        split_times.push(analyzed_start);
         for b in boundaries {
-            if b.timestamp_secs > 0.5 && b.timestamp_secs < total_duration - 0.5 {
+            if b.timestamp_secs > analyzed_start + 0.5 && b.timestamp_secs < analyzed_end - 0.5 {
                 split_times.push(b.timestamp_secs);
             }
         }
-        split_times.push(total_duration);
+        split_times.push(analyzed_end);
         split_times.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
         split_times.dedup_by(|a, b| (*a - *b).abs() < 0.5);
 
@@ -140,13 +142,26 @@ impl StructuralSegmentClassifier {
             let kind = Self::classify_single(
                 is_first,
                 is_last,
-                start_t,
-                end_t,
+                start_t - analyzed_start,
+                end_t - analyzed_start,
                 total_duration,
                 avg_energy,
                 vocal_density,
                 vocals,
             );
+
+            // Evidence-based confidence from supporting boundary confidence and duration stability
+            let edge_conf = boundaries
+                .iter()
+                .filter(|b| (b.timestamp_secs - start_t).abs() < 1.0 || (b.timestamp_secs - end_t).abs() < 1.0)
+                .map(|b| b.confidence)
+                .fold(0.0f32, f32::max);
+            let seg_conf = if matches!(kind, SegmentKind::Unknown) {
+                (0.35 + edge_conf * 0.25).clamp(0.25, 0.60)
+            } else {
+                let dur_factor = (dur / 6.0).clamp(0.3, 1.0);
+                (0.40 + edge_conf * 0.40 + dur_factor * 0.15).clamp(0.30, 0.92)
+            };
 
             segments.push(StructuralSegment {
                 kind,
@@ -158,7 +173,7 @@ impl StructuralSegmentClassifier {
                 energy_level: avg_energy,
                 vocal_density,
                 is_repeated: false,
-                confidence: 0.85,
+                confidence: seg_conf,
             });
         }
 

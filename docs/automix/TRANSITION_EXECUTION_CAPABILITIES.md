@@ -39,11 +39,11 @@ flowchart TD
 
 | Transition Style | Description | Required Capabilities | Currently Executable? | Target Phase |
 | :--- | :--- | :--- | :---: | :---: |
-| **`GaplessHandoff`** | Instant cut / micro-crossfade ($\le 0.5\text{s}$) at boundary | `GAIN_CROSSFADE` | **YES** | Phase 1 |
-| **`ShortSmoothFade`** | Quick smoothed crossfade ($1.0 - 2.5\text{s}$) | `GAIN_CROSSFADE`, `VARIABLE_DURATION` | **YES** | Phase 1 |
+| **`GaplessHandoff`** | Instant cut / micro-ramp ($\approx 10\text{ ms}$) for buffer starvation, cold endings, or severe clashes (evaluated on merit in Phase 6.2) | `GAIN_CROSSFADE` | **YES** | Phase 1 |
+| **`ShortSmoothFade`** | Quick smoothed crossfade ($0.20 - 2.5\text{ s}$, including Phase 6.2 sub-second $0.45\text{ s}/0.85\text{ s}$ fades) | `GAIN_CROSSFADE`, `VARIABLE_DURATION` | **YES** | Phase 1 |
 | **`EnergyAlignedFade`** | Fade anchored to an energy drop in outgoing track | `GAIN_CROSSFADE`, `VARIABLE_DURATION` | **YES** | Phase 1 |
-| **`BeatAlignedBlend`** | Blend aligned to beat grid markers | `GAIN_CROSSFADE`, `BEAT_ALIGNMENT` | **YES** | Phase 3 |
-| **`DownbeatAlignedBlend`**| Blend aligned to measure/downbeat markers | `GAIN_CROSSFADE`, `BEAT_ALIGNMENT` | **YES** | Phase 3 |
+| **`BeatAlignedBlend`** | Evidence-gated blend snapped to beat grid markers (`out_start = a_beat - b_first_beat`) | `GAIN_CROSSFADE`, `BEAT_ALIGNMENT` | **YES** | Phase 3 / 6.2 |
+| **`DownbeatAlignedBlend`**| Evidence-gated blend snapped to measure/downbeat markers | `GAIN_CROSSFADE`, `BEAT_ALIGNMENT` | **YES** | Phase 3 / 6.2 |
 | **`PhraseAlignedBlend`** | Blend aligned to 4-bar or 8-bar musical phrase starts | `GAIN_CROSSFADE`, `BEAT_ALIGNMENT` | **YES** | Phase 3 |
 | **`VocalAwareHandoff`** | Transition timed immediately after outgoing vocal decay | `GAIN_CROSSFADE`, `VOCAL_AWARENESS` | **YES** | Phase 4 |
 | **`InstrumentalBedBlend`**| Long blend across non-vocal sections | `GAIN_CROSSFADE`, `BEAT_ALIGNMENT`, `VOCAL_AWARENESS` | **YES** | Phase 4 |

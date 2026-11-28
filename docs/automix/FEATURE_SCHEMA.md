@@ -9,6 +9,8 @@ FeatureTimeline
 ├── sample_rate: u32
 ├── hop_size: u32
 ├── duration_secs: f32
+├── source_offset_secs: f32 (Phase 6.2: absolute start offset in full track; e.g. outro slice)
+├── source_duration_secs: Option<f32> (Phase 6.2: full source track duration)
 ├── availability: FeatureAvailability
 │   ├── acoustic: bool
 │   ├── rhythm: bool
@@ -16,17 +18,17 @@ FeatureTimeline
 │   ├── structure: bool
 │   └── harmony: bool
 ├── frames: Vec<FeatureFrame>
-│   ├── timestamp_secs: f32
+│   ├── timestamp_secs: f32 (absolute source-track time)
 │   ├── frame_index: u32
 │   ├── rms_energy: f32
 │   ├── loudness_db: f32
 │   ├── spectral_flux: f32
 │   ├── chroma: ChromaVector ([f32; 12])
-│   ├── spectral_peaks: Vec<(f32, f32)> (freq, mag, max 8)
+│   ├── spectral_peaks: Vec<(f32, f32)> (freq, mag, max 8, parabolic sub-bin interpolated)
 │   ├── vocal: VocalFrameFeatures
 │   └── beat: BeatFrameInfo
 ├── tempo_map: Option<TempoMap>
-├── vocal: Option<VocalAnalysis>
+├── vocal: Option<VocalAnalysis> (includes `first_main_entry: Option<VocalEntryCandidate>` >= 1.5s)
 ├── structure: Option<StructureAnalysis>
 └── harmony: Option<HarmonicAnalysis>
     ├── tuning: TuningEstimate
@@ -68,14 +70,15 @@ TransitionPlan
 ├── output_duration_frames: u64
 ├── duration_secs: f32
 ├── style: TransitionStyle (12 enum variants)
-├── vocal_regime: VocalRegime (I->I, V->I, I->V, V->V)
+├── vocal_regime: VocalRegime (I->I, V->I, I->V, V->V, Ambiguous)
 ├── alignment: AlignmentMetrics
-│   ├── beat_phase_error_secs: f32
-│   ├── downbeat_error_secs: f32
-│   ├── cumulative_drift_beats: f32
+│   ├── beat_phase_error_secs: f32 (signed circular phase distance)
+│   ├── downbeat_error_secs: f32 (signed circular downbeat distance)
+│   ├── cumulative_drift_beats: f32 (octave-aware native-tempo drift)
 │   ├── tempo_ratio: f32
-│   ├── bpm_delta: f32
-│   └── meter_compatible: bool
+│   ├── bpm_delta: f32 (octave-normalized)
+│   ├── meter_compatible: bool
+│   └── rhythm_confidence: f32 (Phase 6.2: coverage-weighted rhythmic confidence)
 ├── advisory_tempo_plan: Option<AdvisoryTempoPlan> (Phase 7 directives)
 │   ├── target_bpm: f32
 │   ├── stretch_ratio: f32

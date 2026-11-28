@@ -4,10 +4,20 @@
 
 ---
 
-## 1. Test Baseline (Verified — Phase 6.1 Complete)
+## 1. Test Baseline (Verified — Phase 6.2 Complete)
 
-Running `cargo test --locked` on branch `feature/intelligent-automix` executes **776 passing tests, 0 failures, and 48 ignored tests** (692 upstream tests + **13 Phase 1 `automix` tests** + **8 Phase 1.1 resampler/RT safety tests** + **15 Phase 2 analysis tests** + **8 Phase 2.1 edge-case tests** + **14 Phase 3 rhythmic tests** + **9 Phase 4 vocal & structure tests** + **7 Phase 5 harmonic tests** + **9 Phase 6 transition planner tests** + **1 stress test**). `cargo clippy --locked --all-targets -- -D warnings` passes with **0 warnings**.
-The release binary compiles cleanly (`target\release\ytm-rs.exe`, 47.73 MiB).
+Running `cargo test --locked` on branch `feature/intelligent-automix` executes **789 passing tests, 0 failures, and 48 ignored tests** (692 upstream tests + **13 Phase 1 `automix` tests** + **8 Phase 1.1 resampler/RT safety tests** + **15 Phase 2 analysis tests** + **8 Phase 2.1 edge-case tests** + **14 Phase 3 rhythmic tests** + **9 Phase 4 vocal & structure tests** + **7 Phase 5 harmonic tests** + **9 Phase 6 transition planner tests** + **1 stress test** + **13 Phase 6.2 end-to-end production-pipeline accuracy, timing, vocal, harmonic, early-EOS, Goertzel fidelity, 500-cycle lifecycle & offline preview tests**). `cargo clippy --locked --all-targets -- -D warnings` passes with **0 warnings**.
+The release binary compiles cleanly (`target\release\ytm-rs.exe`, 48.00 MiB).
+
+### Phase 6.2 End-to-End Regression & Fidelity Suite (`src/automix/phase6_2_tests.rs`)
+- `test_6_2_01_analysis_source_coverage_and_offset_timestamps`: Verifies absolute `source_offset_secs` preservation across frames, beats, downbeats, chords, and bass notes with zero silent clamping.
+- `test_6_2_02_missing_feature_coverage_does_not_inflate_scores`: Verifies uncovered windows produce `VocalRegime::Ambiguous`, near-zero `rhythm_confidence`, and near-zero harmonic coverage/confidence.
+- `test_6_2_03_realistic_rhythm_multi_genre_accuracy`: Exercises the real production `AnalysisWorker` (STFT + multi-band log flux + 4× ACF horizon + super-Gaussian tactus prior) across 128 BPM EDM, 116 BPM Pop, 92 BPM Hip-Hop with loud 16th-note hats, and a 4 s beatless intro -> 124 BPM.
+- `test_6_2_04_signed_beat_phase_and_beat_snapped_alignment`: Verifies signed circular beat phase error, octave-aware 70 vs 140 BPM drift, and beat-snapped trigger generation.
+- `test_6_2_05_real_pipeline_vocal_formants_and_entry_exit` & `test_6_2_06_vocal_entry_exit_and_cutoff_avoidance`: Exercises live STFT formants, bounded `Ambiguous` phrase bridges, sustained `first_main_entry` ($\ge 1.5\text{ s}$), synth rejection, and vocal cutoff/collision avoidance.
+- `test_6_2_07_local_harmonic_chord_melody_and_bass_accuracy`: Verifies 4×-decimated bass FFT (resolving C2 `65.41 Hz` vs C#2 `69.30 Hz`), window-scoped chords/melodies, and envelope-weighted local harmony.
+- `test_6_2_08_duration_independent_utility_and_contextual_gapless` & `test_6_2_09_progressive_replacement_reeval_hysteresis_and_active_protection`: Verifies sub-second fades, intentional `GaplessHandoff`, same-feature-set incumbent re-evaluation, `+0.04` hysteresis, and active/imminent (`< 150 ms`) protection.
+- `test_6_2_10_early_eos_safety_and_non_silent_telemetry`, `test_6_2_11_dual_deck_execution_fidelity_and_goertzel`, `test_6_2_12_integrated_lifecycle_stress_500_cycles`, `test_6_2_13_offline_preview_harness_wav_roundtrip`: Verifies early EOS safety, true post-gain `> -60 dBFS` overlap telemetry, Goertzel dual-tone audio mixing verification, 500-cycle lifecycle determinism, and `--automix-preview` WAV/JSON/MD round-trip.
 
 ### Phase 6 Automated Tests Added (`src/automix/planner/tests.rs`)
 - `test_planner_matched_bpm_and_compatible_key`: Verifies identical BPM (128 vs 128) and compatible keys ($C \to G$) produce musical overlap $\ge 2.0\text{s}$ with downbeat alignment and high score ($\ge 0.70$).
