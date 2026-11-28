@@ -69,7 +69,7 @@ impl CandidateGenerator {
                     let actual_dur = (out_end - out_start).min(in_end - in_start);
 
                     let current_out_secs = context.current_outgoing_source_ms as f32 / 1000.0;
-                    if actual_dur < 0.20 || out_start < current_out_secs {
+                    if actual_dur < 1.00 || out_start < current_out_secs {
                         continue;
                     }
 
@@ -104,9 +104,9 @@ impl CandidateGenerator {
                     );
 
                     // Candidate styles for this timing
-                    let styles = if actual_dur <= 0.60 {
-                        vec![TransitionStyle::GaplessHandoff]
-                    } else if actual_dur <= 3.50 {
+                    let styles = if actual_dur <= 2.50 {
+                        vec![TransitionStyle::ShortSmoothFade]
+                    } else if actual_dur <= 5.00 {
                         vec![TransitionStyle::ShortSmoothFade, TransitionStyle::EnergyAlignedFade]
                     } else if alignment.cumulative_drift_beats <= 0.25 {
                         vec![
@@ -114,6 +114,7 @@ impl CandidateGenerator {
                             TransitionStyle::DownbeatAlignedBlend,
                             TransitionStyle::PhraseAlignedBlend,
                             TransitionStyle::VocalAwareHandoff,
+                            TransitionStyle::InstrumentalBedBlend,
                         ]
                     } else {
                         // High tempo drift at native speed: advise tempo-sync or use energy fade

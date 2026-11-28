@@ -21,34 +21,61 @@ impl TransitionScorer {
         loudness_score: f32,
         context: &TransitionContext,
     ) -> TransitionScoreDecomposition {
-        // 1. Rhythm score
-        let rhythm_score = if alignment.cumulative_drift_beats <= 0.10 {
-            1.00 - (alignment.beat_phase_error_secs * 2.0).clamp(0.0, 0.40)
-        } else if alignment.cumulative_drift_beats <= 0.25 {
-            0.75 - (alignment.beat_phase_error_secs * 2.0).clamp(0.0, 0.30)
+        // Handle GaplessHandoff separately: instantaneous cut provides zero blending/alignment utility
+        if style == TransitionStyle::GaplessHandoff {
+            let confidence = (context.overall_evidence_coverage() * 0.50 + 0.50).clamp(0.0, 1.0);
+            let naturalness_score = 0.45;
+            let raw_score = 0.46;
+            let overall = raw_score * (0.70 + 0.30 * confidence);
+
+            return TransitionScoreDecomposition {
+                rhythm_score: 0.40,
+                phrase_score: 0.40,
+                vocal_score: 0.50,
+                harmonic_score: 0.50,
+                bass_score: 0.50,
+                energy_score: 0.50,
+                loudness_score: 0.50,
+                naturalness_score,
+                confidence,
+                feasibility_score: 1.00,
+                overall_score: overall.clamp(0.0, 1.0),
+            };
+        }
+
+        // 1. Rhythm score (for actual overlapping blends)
+        let rhythm_score = if context.has_rhythm_evidence() {
+            if alignment.cumulative_drift_beats <= 0.10 {
+                1.00 - (alignment.beat_phase_error_secs * 2.0).clamp(0.0, 0.35)
+            } else if alignment.cumulative_drift_beats <= 0.25 {
+                0.80 - (alignment.beat_phase_error_secs * 2.0).clamp(0.0, 0.30)
+            } else if alignment.cumulative_drift_beats <= 0.50 {
+                0.60 - (alignment.cumulative_drift_beats - 0.25) * 0.60
+            } else {
+                // High phase drift at native speeds without tempo stretch
+                (0.45 - (alignment.cumulative_drift_beats - 0.50) * 0.40).max(0.10)
+            }
         } else {
-            // High phase drift at native speeds without tempo stretch
-            (0.50 - (alignment.cumulative_drift_beats - 0.25) * 0.50).max(0.10)
+            0.50 // Neutral when rhythm evidence not yet available
         };
 
         // 2. Phrase alignment score
         let phrase_score = if alignment.downbeat_error_secs < 0.05 {
             1.00
         } else if alignment.downbeat_error_secs < 0.20 {
-            0.80
+            0.85
         } else {
-            0.55
+            0.60
         };
 
-        // 3. Musical naturalness heuristic
+        // 3. Musical naturalness heuristic (Transition Utility & Flow)
         let naturalness_score = match (style, regime) {
             (TransitionStyle::DownbeatAlignedBlend | TransitionStyle::PhraseAlignedBlend, VocalRegime::InstrumentalToInstrumental) => 0.98,
             (TransitionStyle::DownbeatAlignedBlend | TransitionStyle::PhraseAlignedBlend, _) => 0.92,
             (TransitionStyle::VocalAwareHandoff | TransitionStyle::InstrumentalBedBlend, _) => 0.94,
-            (TransitionStyle::BeatAlignedBlend, _) => 0.88,
-            (TransitionStyle::EnergyAlignedFade, _) => 0.85,
-            (TransitionStyle::ShortSmoothFade, _) => 0.80,
-            (TransitionStyle::GaplessHandoff, _) => 0.75,
+            (TransitionStyle::BeatAlignedBlend, _) => 0.90,
+            (TransitionStyle::EnergyAlignedFade, _) => 0.88,
+            (TransitionStyle::ShortSmoothFade, _) => 0.82,
             _ => 0.60,
         };
 

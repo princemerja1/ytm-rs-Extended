@@ -162,3 +162,5 @@
 | `LISTENING_FEEDBACK_TEMPLATE.md` | Clean, 1-minute user feedback and defect reporting form |
 | `LIVE_PLAYBACK_DIAGNOSTICS.md` | Live playback log signatures, telemetry metrics, and troubleshooting reference |
 | `PHASE_6_1_REPORT.md` | Complete structured Phase 6.1 integration audit, defect fixes, and validation report |
+| `PHASE_6_1_B_BLEND_FAILURE_AUDIT.md` | Phase 6.1-B root-cause audit of live audible blend failure, early EOS fix, and Mode B verification |
+| `PHASE_6_1_C_TRANSITION_SELECTION_AUDIT.md` | Phase 6.1-C root-cause audit of scoring inversion, candidate duration cleanup, and plan replacement stability |

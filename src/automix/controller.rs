@@ -53,6 +53,7 @@ pub struct AutoMixController {
     armed_plan: Option<crate::automix::planner::types::TransitionPlan>,
     last_diag_log: Instant,
     analysis_worker: Option<AnalysisWorker>,
+    secondary_pcm_ready_logged: bool,
 }
 
 impl AutoMixController {
@@ -81,6 +82,7 @@ impl AutoMixController {
             armed_plan: None,
             last_diag_log: Instant::now(),
             analysis_worker,
+            secondary_pcm_ready_logged: false,
         };
         (controller, mixer)
     }
@@ -234,6 +236,8 @@ impl AutoMixController {
         self.primary.fallback_duration_ms = duration_ms;
         self.primary.seekable = seekable;
 
+        log::info!("automix: [PRIMARY_DECK_READY] gen={}, duration={}ms, start_pos={}ms", generation, duration_ms, start_source_ms);
+
         if !self.config.force_fixed
             && let Some(worker) = &self.analysis_worker
             && let Some(s) = shared.as_ref()
@@ -279,6 +283,7 @@ impl AutoMixController {
         self.secondary.cancel_and_clear(self.primary.shared.as_ref());
         self.armed_schedule = None;
         self.armed_plan = None;
+        self.secondary_pcm_ready_logged = false;
 
         if !matches!(self.sm.apply(StateEvent::BeginPrepareNext { after_gen: after_generation, next_gen: generation }), StepOutcome::Accepted { .. }) {
             self.channels.diagnostics.stale_events_rejected.fetch_add(1, Ordering::Relaxed);
@@ -320,6 +325,8 @@ impl AutoMixController {
             norm_gain,
         });
 
+        log::info!("automix: [SECONDARY_DECK_STAGED] gen={} behind gen={}, fallback_dur={}ms", generation, after_generation, dur_ms);
+
         let _ = self.sm.apply(StateEvent::NextReady { after_gen: after_generation, next_gen: generation });
 
         // Compute sample-accurate schedule on the shared output-frame clock.
@@ -335,7 +342,18 @@ impl AutoMixController {
             && matches!(self.sm.apply(StateEvent::ArmTransition(sched)), StepOutcome::Accepted { .. })
         {
             self.armed_schedule = Some(sched);
-            self.armed_plan = plan;
+            self.armed_plan = plan.clone();
+            if let Some(p) = &plan {
+                log::info!(
+                    "automix: [TRANSITION_ARMED Mode C] {}->{}: style={}, dur={:.2}s, start_frame={}, score={:.2}",
+                    after_generation,
+                    generation,
+                    p.style.as_str(),
+                    p.duration_secs,
+                    sched.start_frame,
+                    p.scores.overall_score
+                );
+            }
             let _ = self.channels.cmd_tx.send(MixerCmd::ArmTransition(sched));
         }
         true
@@ -361,19 +379,60 @@ impl AutoMixController {
             // Require at least 100ms headroom before transition start
             let margin = self.format.frames_for_duration(Duration::from_millis(100));
             if cur_clock + margin >= armed.start_frame {
+                log::debug!("automix: [PLAN_RETAINED] Past replan margin (clock={}, start={})", cur_clock, armed.start_frame);
                 return false;
             }
         }
         if let Some((new_sched, plan)) = self.compute_intelligent_schedule(out_gen, in_gen) {
+            // Plan replacement & stability rules:
+            if let Some(incumbent) = &self.armed_plan {
+                // Rule 1: Never replace an incumbent musical blend with a near-zero gapless cut unless physically unsafe
+                if incumbent.duration_secs >= 1.0 && plan.style == crate::automix::planner::styles::TransitionStyle::GaplessHandoff {
+                    log::info!(
+                        "automix: [PLAN_RETAINED] Retaining incumbent musical blend {} (dur={:.2}s, score={:.2}) over gapless fallback",
+                        incumbent.style.as_str(),
+                        incumbent.duration_secs,
+                        incumbent.scores.overall_score
+                    );
+                    return false;
+                }
+
+                // Rule 2: If incumbent is already a Ready plan, candidate must have equal or higher score
+                if incumbent.status == crate::automix::planner::types::PlanStatus::Ready
+                    && plan.scores.overall_score < incumbent.scores.overall_score
+                {
+                    log::info!(
+                        "automix: [PLAN_RETAINED] Retaining incumbent plan {} (score={:.2}) - candidate {} (score={:.2}) is lower",
+                        incumbent.style.as_str(),
+                        incumbent.scores.overall_score,
+                        plan.style.as_str(),
+                        plan.scores.overall_score
+                    );
+                    return false;
+                }
+            }
+
+            let replacement_reason = if let Some(incumbent) = &self.armed_plan {
+                format!(
+                    "Upgraded from {} (score={:.2}) to {} (score={:.2})",
+                    incumbent.style.as_str(),
+                    incumbent.scores.overall_score,
+                    plan.style.as_str(),
+                    plan.scores.overall_score
+                )
+            } else {
+                "Initial intelligent plan armed".to_string()
+            };
+
             log::info!(
-                "automix: [Intelligent Plan] Armed {}->{}: style={}, dur={:.2}s, start_frame={}, score={:.2} ({})",
+                "automix: [TRANSITION_ARMED Mode C] {}->{}: style={}, dur={:.2}s, start_frame={}, score={:.2} | reason: {}",
                 out_gen,
                 in_gen,
                 plan.style.as_str(),
                 plan.duration_secs,
                 new_sched.start_frame,
                 plan.scores.overall_score,
-                plan.rationale
+                replacement_reason
             );
             if matches!(self.sm.apply(StateEvent::ArmTransition(new_sched)), StepOutcome::Accepted { .. }) {
                 self.armed_schedule = Some(new_sched);
@@ -451,7 +510,7 @@ impl AutoMixController {
         let overlap_ms = (self.config.overlap_ms as u64).min(total_ms / 3).max(250);
         let cur_pos_ms = self.primary_source_ms();
         let remaining_ms = total_ms.saturating_sub(cur_pos_ms);
-        if remaining_ms <= overlap_ms + 250 {
+        let sched = if remaining_ms <= overlap_ms + 250 {
             // Very close to end: start after small 100 ms buffer margin with available overlap.
             let eff_overlap = remaining_ms.saturating_sub(150).min(overlap_ms);
             if eff_overlap < 200 {
@@ -459,12 +518,22 @@ impl AutoMixController {
             }
             let start_frame = self.rendered_frames().saturating_add(self.format.frames_for_duration(Duration::from_millis(100)));
             let dur_frames = self.format.frames_for_duration(Duration::from_millis(eff_overlap));
-            return Some(TransitionSchedule::new(out_gen, in_gen, start_frame, dur_frames, self.config.envelope));
-        }
-        let lead_ms = remaining_ms.saturating_sub(overlap_ms);
-        let start_frame = self.rendered_frames().saturating_add(self.format.frames_for_duration(Duration::from_millis(lead_ms)));
-        let dur_frames = self.format.frames_for_duration(Duration::from_millis(overlap_ms));
-        Some(TransitionSchedule::new(out_gen, in_gen, start_frame, dur_frames, self.config.envelope))
+            TransitionSchedule::new(out_gen, in_gen, start_frame, dur_frames, self.config.envelope)
+        } else {
+            let lead_ms = remaining_ms.saturating_sub(overlap_ms);
+            let start_frame = self.rendered_frames().saturating_add(self.format.frames_for_duration(Duration::from_millis(lead_ms)));
+            let dur_frames = self.format.frames_for_duration(Duration::from_millis(overlap_ms));
+            TransitionSchedule::new(out_gen, in_gen, start_frame, dur_frames, self.config.envelope)
+        };
+        log::info!(
+            "automix: [TRANSITION_ARMED Mode B] Fixed crossfade: {}->{}, overlap={}ms, start_frame={}, envelope={:?}",
+            out_gen,
+            in_gen,
+            self.format.ms_for_frames(sched.duration_frames()),
+            sched.start_frame,
+            sched.envelope
+        );
+        Some(sched)
     }
 
     /// Cancel any prepared/armed/active secondary track cleanly.
@@ -524,17 +593,30 @@ impl AutoMixController {
             }
         }
 
+        if !self.secondary_pcm_ready_logged && self.secondary.generation > 0 && self.secondary_buffer_occupancy_frames() >= 960 {
+            self.secondary_pcm_ready_logged = true;
+            let occ = self.secondary_buffer_occupancy_frames();
+            log::info!(
+                "automix: [SECONDARY_PCM_READY] gen={}, frames={}, dur={:.2}s",
+                self.secondary.generation,
+                occ,
+                occ as f64 / self.format.sample_rate as f64
+            );
+        }
+
         let mut out = Vec::new();
         while let Ok(ev) = self.channels.event_rx.try_recv() {
             match ev {
-                MixerEvent::Transition(TransitionEvent::Started { out_generation, in_generation, .. }) => {
+                MixerEvent::Transition(TransitionEvent::Started { out_generation, in_generation, frame }) => {
+                    log::info!("automix: [TRANSITION_STARTED] {}->{} at frame={}", out_generation, in_generation, frame);
                     if matches!(self.sm.apply(StateEvent::TransitionStarted { out_gen: out_generation, in_gen: in_generation }), StepOutcome::Accepted { .. }) {
                         out.push(ControllerNotice::TransitionStarted { out_generation, in_generation });
                     } else {
                         self.channels.diagnostics.stale_events_rejected.fetch_add(1, Ordering::Relaxed);
                     }
                 }
-                MixerEvent::Transition(TransitionEvent::Committed { out_generation, in_generation, .. }) => {
+                MixerEvent::Transition(TransitionEvent::Committed { out_generation, in_generation, frame }) => {
+                    log::info!("automix: [QUEUE_COMMITTED] {}->{} at frame={}", out_generation, in_generation, frame);
                     match self.sm.apply(StateEvent::TransitionCommitted { out_gen: out_generation, in_gen: in_generation }) {
                         StepOutcome::Accepted { .. } => {
                             let stream_ms = self.secondary.shared.as_ref().map_or(0, |s| s.duration_ms);
@@ -546,7 +628,8 @@ impl AutoMixController {
                         }
                     }
                 }
-                MixerEvent::Transition(TransitionEvent::Completed { out_generation, in_generation, .. }) => {
+                MixerEvent::Transition(TransitionEvent::Completed { out_generation, in_generation, frame }) => {
+                    log::info!("automix: [TRANSITION_COMPLETED] {}->{} at frame={}", out_generation, in_generation, frame);
                     if matches!(self.sm.apply(StateEvent::TransitionCompleted { out_gen: out_generation, in_gen: in_generation }), StepOutcome::Accepted { .. }) {
                         // Rotate control-plane ownership: release old Deck A resources, promote Deck B -> Deck A.
                         let keep = self.secondary.shared.clone();
@@ -557,15 +640,18 @@ impl AutoMixController {
                         self.primary_worker = 1 - self.primary_worker;
                         self.armed_schedule = None;
                         self.armed_plan = None;
+                        self.secondary_pcm_ready_logged = false;
                         out.push(ControllerNotice::TransitionCompleted { generation: in_generation });
                     } else {
                         self.channels.diagnostics.stale_events_rejected.fetch_add(1, Ordering::Relaxed);
                     }
                 }
-                MixerEvent::Transition(TransitionEvent::Cancelled { out_generation, in_generation, reason, .. }) => {
+                MixerEvent::Transition(TransitionEvent::Cancelled { out_generation, in_generation, reason, frame }) => {
+                    log::warn!("automix: [TRANSITION_CANCELLED] {}->{} at frame={}, reason={:?}", out_generation, in_generation, frame, reason);
                     self.secondary.cancel_and_clear(self.primary.shared.as_ref());
                     self.armed_schedule = None;
                     self.armed_plan = None;
+                    self.secondary_pcm_ready_logged = false;
                     let _ = self.sm.apply(StateEvent::TransitionCancelled { out_gen: out_generation, in_gen: in_generation, reason });
                     out.push(ControllerNotice::TransitionCancelled { out_generation, in_generation, reason });
                 }

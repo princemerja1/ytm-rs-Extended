@@ -32,16 +32,17 @@ impl CandidateSelector {
         });
 
         // 4. Deterministic tie-breaking: if top two candidates have nearly identical scores (delta < 0.02),
-        // prefer the shorter / simpler transition to minimize risk
+        // if one has high tempo drift (> 0.35 beats), prefer the shorter/simpler style to avoid audible drift.
+        // Otherwise, prefer the richer musical blend.
         if candidates.len() >= 2 {
             let score_top = candidates[0].scores.overall_score;
             let score_second = candidates[1].scores.overall_score;
 
-            if (score_top - score_second).abs() < 0.02 {
-                // If candidate 1 is simpler or shorter, select candidate 1
-                if candidates[1].duration_secs < candidates[0].duration_secs {
-                    return Some(candidates.remove(1));
-                }
+            if (score_top - score_second).abs() < 0.02
+                && candidates[0].alignment.cumulative_drift_beats > 0.35
+                && candidates[1].duration_secs < candidates[0].duration_secs
+            {
+                return Some(candidates.remove(1));
             }
         }
 

@@ -3,7 +3,7 @@
 //! Real-time callback threads write only relaxed atomic counters at block boundaries.
 //! Snapshot extraction and string formatting occur exclusively off the audio callback.
 
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 
 /// Compact numeric encoding of `TransitionState` for lock-free diagnostics.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -149,6 +149,13 @@ pub struct AutoMixDiagnostics {
     pub deferred_drop_overflows: AtomicU64,
     pub pending_event_backlog: AtomicUsize,
     pub event_overflows: AtomicU64,
+    pub both_decks_audible_frames: AtomicU64,
+    pub last_transition_overlap_frames: AtomicU64,
+    pub deck_a_gain_milli: AtomicU32,
+    pub deck_b_gain_milli: AtomicU32,
+    pub deck_a_rms_milli_db: AtomicI32,
+    pub deck_b_rms_milli_db: AtomicI32,
+    pub mixed_rms_milli_db: AtomicI32,
 }
 
 impl Default for AutoMixDiagnostics {
@@ -179,6 +186,13 @@ impl AutoMixDiagnostics {
             deferred_drop_overflows: AtomicU64::new(0),
             pending_event_backlog: AtomicUsize::new(0),
             event_overflows: AtomicU64::new(0),
+            both_decks_audible_frames: AtomicU64::new(0),
+            last_transition_overlap_frames: AtomicU64::new(0),
+            deck_a_gain_milli: AtomicU32::new(1000),
+            deck_b_gain_milli: AtomicU32::new(0),
+            deck_a_rms_milli_db: AtomicI32::new(-96000),
+            deck_b_rms_milli_db: AtomicI32::new(-96000),
+            mixed_rms_milli_db: AtomicI32::new(-96000),
         }
     }
 
@@ -209,12 +223,19 @@ impl AutoMixDiagnostics {
             deferred_drop_overflows: self.deferred_drop_overflows.load(Ordering::Relaxed),
             pending_event_backlog: self.pending_event_backlog.load(Ordering::Relaxed),
             event_overflows: self.event_overflows.load(Ordering::Relaxed),
+            both_decks_audible_frames: self.both_decks_audible_frames.load(Ordering::Relaxed),
+            last_transition_overlap_frames: self.last_transition_overlap_frames.load(Ordering::Relaxed),
+            deck_a_gain: self.deck_a_gain_milli.load(Ordering::Relaxed) as f32 / 1000.0,
+            deck_b_gain: self.deck_b_gain_milli.load(Ordering::Relaxed) as f32 / 1000.0,
+            deck_a_rms_db: self.deck_a_rms_milli_db.load(Ordering::Relaxed) as f32 / 1000.0,
+            deck_b_rms_db: self.deck_b_rms_milli_db.load(Ordering::Relaxed) as f32 / 1000.0,
+            mixed_rms_db: self.mixed_rms_milli_db.load(Ordering::Relaxed) as f32 / 1000.0,
         }
     }
 }
 
 /// Complete human-readable snapshot produced strictly off the real-time audio callback.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct DiagnosticsSnapshot {
     pub engine_state: DiagState,
     pub output_frame: u64,
@@ -236,33 +257,39 @@ pub struct DiagnosticsSnapshot {
     pub deferred_drop_overflows: u64,
     pub pending_event_backlog: usize,
     pub event_overflows: u64,
+    pub both_decks_audible_frames: u64,
+    pub last_transition_overlap_frames: u64,
+    pub deck_a_gain: f32,
+    pub deck_b_gain: f32,
+    pub deck_a_rms_db: f32,
+    pub deck_b_rms_db: f32,
+    pub mixed_rms_db: f32,
 }
 
 impl DiagnosticsSnapshot {
     pub fn summary_line(&self) -> String {
         format!(
-            "automix: state={:?} frame={} A(gen={} {:?} {}ms occ={} ur={}) B(gen={} {:?} {}ms occ={} ur={}) tr(start={} commit={} end={} ok={}/{} cancel={} stale={}) workers={} shut={}",
+            "automix: state={:?} frame={} A(gen={} {:?} {}ms occ={} gain={:.2} rms={:.1}dB) B(gen={} {:?} {}ms occ={} gain={:.2} rms={:.1}dB) tr(start={} commit={} end={} ok={}/{} aud_frames={})",
             self.engine_state,
             self.output_frame,
             self.deck_a.generation,
             self.deck_a.state,
             self.deck_a.source_pos_ms,
             self.deck_a.occupancy_frames,
-            self.deck_a.underrun_count,
+            self.deck_a_gain,
+            self.deck_a_rms_db,
             self.deck_b.generation,
             self.deck_b.state,
             self.deck_b.source_pos_ms,
             self.deck_b.occupancy_frames,
-            self.deck_b.underrun_count,
+            self.deck_b_gain,
+            self.deck_b_rms_db,
             self.transition_start_frame,
             self.transition_commit_frame,
             self.transition_end_frame,
             self.transitions_completed,
             self.transitions_started,
-            self.cancellations,
-            self.stale_events_rejected,
-            self.active_workers,
-            self.workers_shut_down,
+            self.both_decks_audible_frames,
         )
     }
 }

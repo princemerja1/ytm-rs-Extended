@@ -494,6 +494,7 @@ impl DualDeckMixer {
         self.transition_committed = false;
 
         self.diagnostics.transitions_completed.fetch_add(1, Ordering::Relaxed);
+        self.diagnostics.last_transition_overlap_frames.store(completed_sched.duration_frames(), Ordering::Relaxed);
         self.diagnostics.set_state(DiagState::SingleDeck);
         self.emit(MixerEvent::Transition(TransitionEvent::Completed {
             out_generation: completed_sched.out_generation,
@@ -547,6 +548,10 @@ impl DualDeckMixer {
         // accuracy while reading from `rtrb` once per sub-span (typically 1x per 256 frames
         // instead of 256x), cutting per-frame atomic overhead by ~5x.
         let mut f_cursor = 0usize;
+        let mut audible_frames = 0usize;
+        let mut sum_sq_a = 0.0f32;
+        let mut sum_sq_b = 0.0f32;
+        let mut sum_sq_mix = 0.0f32;
         while f_cursor < frames {
             let cur_frame = self.clock.rendered_frames();
 
@@ -677,8 +682,28 @@ impl DualDeckMixer {
                         self.primary.eos_signaled = true;
                         self.primary.state = DiagDeckState::Eos;
                         let gen_done = self.primary.generation;
-                        if let Some(sched) = self.schedule.filter(|_| self.transition_started) {
-                            if !self.transition_committed {
+                        if let Some(sched) = self.schedule {
+                            if !self.transition_started {
+                                // Deck A finished slightly early before scheduled start frame.
+                                // Trigger transition immediately into Deck B to prevent cutting audio or dropping the transition.
+                                self.transition_started = true;
+                                self.transition_committed = true;
+                                self.primary.state = DiagDeckState::FadingOut;
+                                self.secondary.state = DiagDeckState::FadingIn;
+                                self.diagnostics.transitions_started.fetch_add(1, Ordering::Relaxed);
+                                self.diagnostics.transitions_committed.fetch_add(1, Ordering::Relaxed);
+                                self.diagnostics.set_state(DiagState::Committed);
+                                self.emit(MixerEvent::Transition(TransitionEvent::Started {
+                                    out_generation: sched.out_generation,
+                                    in_generation: sched.in_generation,
+                                    frame: cur_frame + got_a as u64,
+                                }));
+                                self.emit(MixerEvent::Transition(TransitionEvent::Committed {
+                                    out_generation: sched.out_generation,
+                                    in_generation: sched.in_generation,
+                                    frame: cur_frame + got_a as u64,
+                                }));
+                            } else if !self.transition_committed {
                                 self.transition_committed = true;
                                 self.diagnostics.transitions_committed.fetch_add(1, Ordering::Relaxed);
                                 self.emit(MixerEvent::Transition(TransitionEvent::Committed {
@@ -784,12 +809,22 @@ impl DualDeckMixer {
                 let g_b = if pull_b { self.secondary.deck_gain * norm_b * rec_b } else { 0.0 };
                 let master = self.master_vol * self.pause_gain;
 
+                if pull_b && a_has_audio && b_has_audio && g_a > 0.001 && g_b > 0.001 {
+                    audible_frames += 1;
+                }
+
                 for c in 0..ch {
-                    let mut s = (g_a * self.buf_a[base + c] + g_b * self.buf_b[base + c]) * master;
+                    let sa = if a_has_audio { self.buf_a[base + c] } else { 0.0 };
+                    let sb = if b_has_audio { self.buf_b[base + c] } else { 0.0 };
+                    sum_sq_a += sa * sa;
+                    sum_sq_b += sb * sb;
+
+                    let mut s = (g_a * sa + g_b * sb) * master;
                     if !s.is_finite() {
                         s = 0.0;
                     }
                     self.mix_buf[base + c] = s;
+                    sum_sq_mix += s * s;
                 }
 
                 if self.pause_gain > 0.0 || self.pause_target > 0.0 {
@@ -814,6 +849,22 @@ impl DualDeckMixer {
 
             f_cursor += span;
         }
+
+        let rms_a = (sum_sq_a / total_samples.max(1) as f32).sqrt();
+        let rms_b = (sum_sq_b / total_samples.max(1) as f32).sqrt();
+        let rms_mix = (sum_sq_mix / total_samples.max(1) as f32).sqrt();
+        let db_a = if rms_a > 1e-5 { (20.0 * rms_a.log10() * 1000.0) as i32 } else { -96000 };
+        let db_b = if rms_b > 1e-5 { (20.0 * rms_b.log10() * 1000.0) as i32 } else { -96000 };
+        let db_mix = if rms_mix > 1e-5 { (20.0 * rms_mix.log10() * 1000.0) as i32 } else { -96000 };
+
+        self.diagnostics.deck_a_gain_milli.store((self.primary.deck_gain * 1000.0) as u32, Ordering::Relaxed);
+        self.diagnostics.deck_b_gain_milli.store((self.secondary.deck_gain * 1000.0) as u32, Ordering::Relaxed);
+        if audible_frames > 0 {
+            self.diagnostics.both_decks_audible_frames.fetch_add(audible_frames as u64, Ordering::Relaxed);
+        }
+        self.diagnostics.deck_a_rms_milli_db.store(db_a, Ordering::Relaxed);
+        self.diagnostics.deck_b_rms_milli_db.store(db_b, Ordering::Relaxed);
+        self.diagnostics.mixed_rms_milli_db.store(db_mix, Ordering::Relaxed);
 
         // 8. Feed upstream RMS level & 24-band Spectrum meter (preallocated, lock-free).
         if let Some(link) = &mut self.upstream {

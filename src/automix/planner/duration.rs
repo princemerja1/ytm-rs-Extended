@@ -11,10 +11,13 @@ impl DurationSelector {
     pub fn select_durations(bpm: Option<f32>, max_allowed_secs: f32) -> Vec<f32> {
         let mut durations = Vec::with_capacity(8);
 
-        // Near-gapless and short fades are always available as fundamental options
-        durations.push(0.35); // Near-gapless
-        durations.push(1.50); // Short fade
-        durations.push(3.00); // Standard quick fade
+        // Musical blends and smooth fades are fundamental options (minimum 1.0s)
+        if max_allowed_secs >= 1.50 {
+            durations.push(1.50); // Short smooth fade
+        }
+        if max_allowed_secs >= 3.00 {
+            durations.push(3.00); // Standard quick fade
+        }
 
         if let Some(tempo) = bpm {
             if (50.0..=220.0).contains(&tempo) {
@@ -42,16 +45,22 @@ impl DurationSelector {
             }
         } else {
             // Non-tempo musical fallback durations
+            if max_allowed_secs >= 4.0 {
+                durations.push(4.0);
+            }
             if max_allowed_secs >= 6.0 {
                 durations.push(6.0);
             }
-            if max_allowed_secs >= 10.0 {
-                durations.push(10.0);
+            if max_allowed_secs >= 8.0 {
+                durations.push(8.0);
+            }
+            if max_allowed_secs >= 12.0 {
+                durations.push(12.0);
             }
         }
 
-        // Deduplicate and filter strictly within [0.2, max_allowed_secs]
-        durations.retain(|&d| d >= 0.20 && d <= max_allowed_secs);
+        // Deduplicate and filter strictly within [1.0, max_allowed_secs]
+        durations.retain(|&d| d >= 1.00 && d <= max_allowed_secs);
         durations.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
         durations.dedup_by(|a, b| (*a - *b).abs() < 0.25);
 

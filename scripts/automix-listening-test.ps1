@@ -72,6 +72,17 @@ function Launch-Ytm {
     Write-Host " Launching YTM-RS Extended: Mode $ModeName" -ForegroundColor Green
     Write-Host " Log file: $LogFile" -ForegroundColor Yellow
     Write-Host " Data dir: $TestDataDir" -ForegroundColor Yellow
+    Write-Host " Configuration:" -ForegroundColor DarkCyan
+    foreach ($k in $EnvVars.Keys) {
+        Write-Host "   $k = $($EnvVars[$k])" -ForegroundColor DarkGray
+    }
+    Write-Host " Transition Telemetry to Monitor:" -ForegroundColor DarkCyan
+    Write-Host "   [SECONDARY_DECK_STAGED] -> Secondary track decoded into ring buffer" -ForegroundColor DarkGray
+    Write-Host "   [SECONDARY_PCM_READY]   -> Deck B ring buffer primed with audio" -ForegroundColor DarkGray
+    Write-Host "   [TRANSITION_ARMED]      -> Transition plan & schedule confirmed" -ForegroundColor DarkGray
+    Write-Host "   [TRANSITION_STARTED]    -> Overlap blend actively playing" -ForegroundColor DarkGray
+    Write-Host "   [QUEUE_COMMITTED]       -> Playback ownership transferred to next track" -ForegroundColor DarkGray
+    Write-Host "   [TRANSITION_COMPLETED]  -> Transition finished smoothly" -ForegroundColor DarkGray
     Write-Host "========================================================`n" -ForegroundColor Green
 
     # Save previous environment

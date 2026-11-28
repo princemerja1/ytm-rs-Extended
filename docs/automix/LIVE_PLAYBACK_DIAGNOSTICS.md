@@ -27,17 +27,25 @@ INFO ytm_rs::automix::controller: automix: secondary timeline ready (gen 2) - lv
 
 ---
 
-### 2. Intelligent Transition Arming (`[Intelligent Plan]`)
-When both tracks are analyzed and an optimal plan is selected, the controller emits the structured `[Intelligent Plan]` event:
+### 2. Intelligent Transition Arming (`[TRANSITION_ARMED]`)
+When both tracks are analyzed and an optimal plan is selected, the controller emits the structured `[TRANSITION_ARMED]` event:
 ```text
-INFO ytm_rs::automix::controller: automix: [Intelligent Plan] Transition armed for 1->2: style=DownbeatAlignedBlend, dur=7.84s, start_frame=8421000, score=0.88 (DownbeatAlignedBlend: dur=7.8s, vocal_regime=InstrumentalToInstrumental, score=0.88)
+INFO ytm_rs::automix::controller: automix: [TRANSITION_ARMED Mode C] 1->2: style=DownbeatAlignedBlend, dur=7.84s, start_frame=8421000, score=0.88 | reason: Initial intelligent plan armed
+```
+For Mode B (fixed crossfade baseline):
+```text
+INFO ytm_rs::automix::controller: automix: [TRANSITION_ARMED Mode B] Fixed crossfade: 1->2, overlap=5000ms, start_frame=8421000, envelope=EqualPower
+```
+If Level 2 analysis arrives and evaluates alternatives:
+```text
+INFO ytm_rs::automix::controller: automix: [PLAN_RETAINED] Retaining incumbent plan DownbeatAlignedBlend (score=0.88) - candidate GaplessHandoff (score=0.45) is lower
 ```
 Key fields:
 - **`style`:** Selected transition style (e.g., `DownbeatAlignedBlend`, `PhraseAlignedBlend`, `VocalAwareHandoff`, `EnergyAlignedFade`, `ShortSmoothFade`, `GaplessHandoff`).
-- **`dur`:** Selected overlap duration in seconds.
+- **`dur`:** Selected overlap duration in seconds (strictly $\ge 1.0\text{s}$ for blends).
 - **`start_frame`:** Absolute output clock frame where Deck B will begin fading in and Deck A fading out.
 - **`score`:** Multi-objective composite score in $[0.0, 1.0]$.
-- **`vocal_regime`:** One of four vocal regimes (`InstrumentalToInstrumental`, `VocalToInstrumental`, `InstrumentalToVocal`, `VocalToVocal`).
+- **`reason`:** Upgrade explanation or retention rule.
 
 ---
 

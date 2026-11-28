@@ -1388,9 +1388,25 @@ fn run(
         let (ctrl, mixer) = crate::automix::controller::AutoMixController::new(cfg, format, Some(status.clone()));
         ctrl.set_volume(slider_gain(&status, volume));
         output.mixer.add(mixer);
-        log::info!("audio: experimental Phase 1 dual-deck enabled ({} Hz, {} ch, overlap {} ms, {:?})", format.sample_rate, format.channels, cfg.overlap_ms, cfg.envelope);
+        let mode_desc = if cfg.force_fixed {
+            "Mode B (Fixed Crossfade Baseline)"
+        } else {
+            "Mode C (Intelligent AutoMix)"
+        };
+        log::info!(
+            "audio: [AUTOMIX_ACTIVE] {} ({} Hz, {} ch, overlap {} ms, envelope {:?}, diag={})",
+            mode_desc,
+            format.sample_rate,
+            format.channels,
+            cfg.overlap_ms,
+            cfg.envelope,
+            cfg.log_diagnostics
+        );
         ctrl
     });
+    if automix.is_none() {
+        log::info!("audio: [AUTOMIX_BYPASS] Upstream single-deck engine active (YTM_AUTOMIX_DEV=0 or unset)");
+    }
     let mut dual_active = false;
     // The playing source's fade-out and normalization controls (see `Meter`).
     let mut fade_out = Arc::new(AtomicU32::new(0));
