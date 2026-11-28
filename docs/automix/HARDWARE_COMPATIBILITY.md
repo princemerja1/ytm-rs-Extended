@@ -24,6 +24,8 @@ The system defines three capability tiers to guide adaptive processing and resou
 | **Throughput Target** | $\ge 3\times–5\times$ real-time | $\ge 10\times$ real-time | $\ge 20\times$ real-time |
 | **Measured Release Throughput (Phase 3)** | **$140.91\times–203.14\times$ real-time** | **$154.42\times–197.32\times$ real-time** | **$185.27\times$ real-time** |
 | **Retained Timeline Memory (Phase 3)** | **$165.46\text{ KiB}$/min** | **$224.37\text{ KiB}$/min** | **$435.91\text{ KiB}$/min** |
+| **Measured Release Throughput (Phase 4)** | **$49.69\times–79.41\times$ real-time** | **$48.78\times–65.81\times$ real-time** | **$46.85\times$ real-time** |
+| **Retained Timeline Memory (Phase 4)** | **$226.98\text{ KiB}$/min** | **$307.26\text{ KiB}$/min** | **$600.32\text{ KiB}$/min** |
 
 ---
 

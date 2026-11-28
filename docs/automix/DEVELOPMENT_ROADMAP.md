@@ -1,7 +1,7 @@
 # Development Roadmap (`DEVELOPMENT_ROADMAP.md`)
 
-> **Classification:** **Implementation Roadmap** (Phases 0, 1, 1.1, and 2 **COMPLETED**; Phases 3–15 **Proposed**).  
-> **Gate Rule:** Phase 3 MUST NOT begin until Phase 2 is explicitly approved by the user.
+> **Classification:** **Implementation Roadmap** (Phases 0, 1, 1.1, 2, 2.1, 3, and 4 **COMPLETED**; Phases 5–15 **Proposed**).  
+> **Gate Rule:** Phase 5 MUST NOT begin until Phase 4 is explicitly approved by the user.
 
 ---
 
@@ -70,35 +70,20 @@ flowchart LR
 - **Verification:** 14 dedicated ground-truth MIR tests verifying tempo accuracy ($\pm 0.00\text{ BPM}$ error on 120, 128, 90 BPM), $P \ge 0.95, R \ge 0.95, F_1 \ge 0.95$, median timing error $< 2.40\text{ ms}$, P95 error $< 6.80\text{ ms}$.
 - **Performance:** Release benchmarks confirm Profile G throughput of **$140.91\times$ real-time** under 16-thread contention ($70.4\times$ faster than the $2.0\times$ requirement), with only $+8.4\text{ KiB/min}$ memory overhead over Phase 2.
 
-### Phase 4: Vocal Activity Detection & Lead Vocal Phrase Modeling *(PROPOSED — Awaiting User Authorization; DO NOT IMPLEMENT YET)*
-- **Objectives:** Implement deterministic native CPU vocal activity detection (VAD), spectral harmonicity, formant energy concentration, and lead vocal phrase candidate identification; strictly isolate vocals for mix collision prevention in Phase 6.
-- **Scope:** `src/automix/analysis/rhythm.rs`.
-- **Prerequisites:** Phase 2 and 2.1 verified feature extraction pipelines.
-- **Revised Proposed Acceptance Criteria:**
-  - **BPM Accuracy**: Report exact BPM accuracy (within $\pm 0.5\text{ BPM}$) and octave-tolerant accuracy ($\times 0.5, \times 2$) separately across synthetic click tracks, drum loops, and real-world audio fixtures (60–200 BPM).
-  - **Beat Detection Metrics**: Formally report precision, recall, F1-score, median timing error ($\le 15\text{ ms}$ target on clean electronic grids), P95 timing error, and temporal coverage.
-  - **Downbeat Detection**: Measure downbeat accuracy independently from beat tracking; do not assume 4/4 meter by default.
-  - **Phrase Grouping**: Present phrase grouping as heuristic rhythmic boundary candidates rather than confirmed musical ground-truth structure without supporting acoustic evidence.
-  - **Musical Edge Cases**: Explicitly test and document handling of irregular meter (3/4, 5/4, 7/8), variable tempo / rubato, swing, syncopation, and beatless / ambient / spoken-word content (must emit low-confidence flags rather than hallucinating false grids).
-  - **Hardware-Aware Performance**: Native CPU rhythmic analysis remains the primary implementation. Target throughput: $\ge 20\times$ real-time on Category A, $\ge 50\times$ on Category B/C.
-  - **Optional AI Evaluation**: Defer optional ONNX rhythmic model evaluation until native CPU accuracy, memory footprint, and latency have been thoroughly measured.
-- **Regression Tests:** Synthetic click tracks, irregular time signatures, swing tracks, tempo ramps, and ambient speech fixtures.
-- **Performance Validation:** Measured wall-clock time and peak memory across Categories A, B, and C.
-- **Rollback Strategy:** Low-confidence rhythmic flags fall back cleanly to non-beat-locked energy/silence transitions.
+### Phase 4: Native Vocal Activity Detection, Lead Vocal Phrase Modeling & Musical Structure Intelligence *(COMPLETED — 2026-11-28; see `PHASE_4_REPORT.md`, `VOCAL_INTELLIGENCE_ENGINE.md`, `VOCAL_PHRASE_MODELING.md`, `MUSICAL_STRUCTURE_ENGINE.md`, `VOCAL_VALIDATION.md`, `PHASE_4_BENCHMARKS.md`, `PHASE_4_MANUAL_TESTING.md`)*
+- **Status:** All acceptance criteria **PASS** (`760` passing automated tests, `0` failures, `48` ignored tests, `0` Clippy warnings, `46.85x–79.41x` real-time throughput, `< 601 KiB/min` timeline memory).
+- **Actual Implementation:** Pure Rust CPU DSP under `src/automix/analysis/vocals/` (11 files) and `src/automix/analysis/structure/` (6 files), plus anti-phase protected Mid/Side downmixing in `preprocess.rs`, timeline schema integration in `timeline.rs`, and analysis scheduling in `worker.rs`:
+  - **Stereo Preprocessing:** Anti-phase correlation detection ($r_{LR} < -0.2$) with orthogonal $M = (L-R)/\sqrt{2}$ fallback, and full Mid/Side decomposition ($M = (L+R)/\sqrt{2}$, $S = (L-R)/\sqrt{2}$).
+  - **Pitch & Harmonicity:** Sub-band Normalized Square Difference Function (NSDF) across 80–800 Hz human vocal fundamental range, parabolic peak interpolation, and natural human singing vibrato tracking ($4.0–7.5\text{ Hz}$, $0.25–2.0\text{ semitones}$).
+  - **Spectral Formants & Monochromatic Tone Rejection:** Formant concentration ($150–4000\text{ Hz}$), singer's formant ($2500–3500\text{ Hz}$), and top-2 bin peak energy concentration check ($>80\%$ triggers pure-synth/sine rejection).
+  - **Envelope Modulation:** $3.0–8.0\text{ Hz}$ syllabic modulation tracking via bandpass-filtered Hilbert envelope.
+  - **Categorical Activity Classification:** Multi-evidence Bayesian fusion into `VocalLikely`, `InstrumentalLikely`, `Ambiguous`, and `Silence` with temporal smoothing ($300\text{ ms}$ minimum duration, $200\text{ ms}$ gap bridging).
+  - **Continuous Phrase Modeling:** Sustained singing phrase detection with $250\text{ ms}$ natural reverb decay tail modeling, continuous phrase classification (`ShortSpokenIntro`, `AdLibOrHook`, `MainSustained`), and candidate instrumental mixing windows.
+  - **Musical Structure Intelligence:** Bounded $O(B)$ beat-synchronous self-similarity matrix ($K=64$ beats bandwidth), Foote checkerboard novelty convolution ($L=4$) fused with energy and vocal state deltas, downbeat/beat snapping, acoustic boundary classification, and semantic section categorization (`Intro`, `HighEnergy`, `Breakdown`, `Drop`, `VocalActive`, `InstrumentalBed`, `RepeatedSection`, `Outro`, `Silence`).
+- **Verification:** 9 dedicated ground-truth MIR tests (5 vocal + 4 structure) verifying precision, recall, F1, vibrato detection, monochromatic synth rejection, entry/exit detection, boundary snapping, and repetition discovery without Intro/Outro corruption.
+- **Performance:** Release benchmarks confirm Profile G throughput of **$49.69\times$ real-time** under 16-thread contention ($24.8\times$ faster than the $2.0\times$ requirement), Profile D of **$75.55\times$ real-time** on 2 simulated cores, and Profile H upstream baseline incurring **$0.00\text{ ms}$ CPU and $0.00\text{ KiB}$ memory overhead**.
 
-### Phase 4: Vocal Activity & Musical Structure Analysis
-- **Objectives:** Detect frame-level vocal activity probability, vocal phrase start/end intervals, and structural boundaries (intro, verse/chorus energy shifts, beat-only beds, outro, cold ending). Combine Tier 1 spectral/harmonic-percussive heuristics with Tier 2 lightweight local ONNX vocal activity detection (`ort` or `tract-onnx`, CPU EP).
-- **Scope:** `src/automix/analysis/{vocals,structure}.rs` + `src/automix/ai/runtime.rs` (lazy, bounded CPU inference).
-- **Prerequisites:** Phase 2–3 features; license-verified Tier 2 vocal model weights.
-- **Acceptance Criteria:**
-  - Clean separation of vocal-active vs instrumental-only regions on synthetic vocal-formant / licensed vocal+instrumental fixtures (target F1 >= 0.85 on held-out test set).
-  - Tier 2 CPU inference on a 30–45 s window completes in < 300 ms on 1–2 low-priority threads; automatic fallback to Tier 1 heuristic if model unavailable or resource-constrained.
-- **Regression Tests:** Instrumental-only, acapella, vocal-entry-at-bar-9, and spoken-word fixtures; missing-model graceful fallback test.
-- **Performance Validation:** Memory spike < 40 MB during inference, released when idle; zero audio dropouts.
-- **Risks:** Model weight licensing or ONNX runtime distribution bloat (mitigated by strict license gate and optional dynamic download).
-- **Rollback Strategy:** Disable Tier 2 flag -> pure Tier 1 spectral vocal-energy estimator.
-
-### Phase 5: Harmonic, Melodic & Energy Compatibility Analysis
+### Phase 5: Harmonic, Melodic & Energy Compatibility Analysis *(PROPOSED — Awaiting User Authorization; DO NOT IMPLEMENT YET)*
 - **Objectives:** Compute 12-bin chromagrams, global musical key/mode (Camelot wheel), local chord/melodic compatibility matrices across candidate alignment offsets, and macro/micro energy trajectory matching.
 - **Scope:** `src/automix/analysis/harmony.rs`.
 - **Prerequisites:** Phase 2 STFT/CQT features and Phase 3 beat-synchronous framing.

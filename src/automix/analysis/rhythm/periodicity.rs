@@ -120,9 +120,13 @@ impl PeriodicityEstimator {
             let mut comb_w_sum = 0.0f32;
 
             for (&h, &w) in harmonics.iter().zip(weights.iter()) {
-                let h_lag = (lag_f * h).round() as usize;
-                if h_lag >= min_lag && h_lag < acf.len() {
-                    let val = (acf[h_lag] / r0).max(0.0);
+                let lag_val = lag_f * h;
+                let idx0 = lag_val.floor() as usize;
+                let idx1 = idx0 + 1;
+                if idx0 >= 2 && idx1 < acf.len() {
+                    let frac = lag_val - idx0 as f32;
+                    let interp = acf[idx0] * (1.0 - frac) + acf[idx1] * frac;
+                    let val = (interp / r0).max(0.0);
                     comb_energy += val * w;
                     comb_w_sum += w;
                 }

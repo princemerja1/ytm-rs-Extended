@@ -137,25 +137,31 @@ impl TempoMap {
         }
     }
 
-    /// Query the estimated tempo at any time point in seconds.
+    /// Query the estimated tempo at any time point in seconds (O(log S) binary search).
     pub fn bpm_at(&self, time_secs: f32) -> f32 {
         if self.segments.is_empty() {
             return self.global_bpm;
         }
 
-        for seg in &self.segments {
-            if time_secs >= seg.start_time_secs && time_secs <= seg.end_time_secs {
-                return seg.bpm;
+        match self.segments.binary_search_by(|seg| {
+            if time_secs < seg.start_time_secs {
+                std::cmp::Ordering::Greater
+            } else if time_secs > seg.end_time_secs {
+                std::cmp::Ordering::Less
+            } else {
+                std::cmp::Ordering::Equal
             }
-        }
-
-        // Fallback to nearest boundary or global
-        if time_secs < self.segments[0].start_time_secs {
-            self.segments[0].bpm
-        } else if let Some(last) = self.segments.last() {
-            last.bpm
-        } else {
-            self.global_bpm
+        }) {
+            Ok(idx) => self.segments[idx].bpm,
+            Err(idx) => {
+                if idx == 0 {
+                    self.segments[0].bpm
+                } else if idx >= self.segments.len() {
+                    self.segments[self.segments.len() - 1].bpm
+                } else {
+                    self.segments[idx - 1].bpm
+                }
+            }
         }
     }
 }

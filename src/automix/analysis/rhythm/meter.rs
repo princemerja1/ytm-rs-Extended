@@ -156,13 +156,17 @@ impl Meter {
             0.5
         };
 
-        let kind = match best_m {
-            3 => MeterKind::ThreeFour,
-            4 => MeterKind::FourFour,
-            5 => MeterKind::FiveFour,
-            6 => MeterKind::SixEight,
-            7 => MeterKind::SevenEight,
-            _ => MeterKind::Unknown,
+        let kind = if confidence < 0.35 || best_score < 0.05 {
+            MeterKind::Unknown
+        } else {
+            match best_m {
+                3 => MeterKind::ThreeFour,
+                4 => MeterKind::FourFour,
+                5 => MeterKind::FiveFour,
+                6 => MeterKind::SixEight,
+                7 => MeterKind::SevenEight,
+                _ => MeterKind::Unknown,
+            }
         };
 
         Self::new(kind, confidence)

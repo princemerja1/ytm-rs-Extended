@@ -17,8 +17,10 @@ use crate::automix::analysis::onset::{OnsetDetector, OnsetDetectorConfig};
 use crate::automix::analysis::preprocess::AudioPreprocessor;
 use crate::automix::analysis::rhythm::RhythmAnalyzer;
 use crate::automix::analysis::stft::{StftConfig, StftProcessor};
+use crate::automix::analysis::structure::StructureAnalyzer;
 use crate::automix::analysis::tempo::TempoEstimator;
 use crate::automix::analysis::timeline::{FeatureAvailability, FeatureFrame, FeatureTimeline};
+use crate::automix::analysis::vocals::VocalAnalyzer;
 
 /// Target analysis depth level.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Default)]
@@ -237,6 +239,32 @@ impl AnalysisWorker {
         let rhythm_analyzer = RhythmAnalyzer::default();
         let rhythm = rhythm_analyzer.analyze(&timeline, onset_detector.envelope());
         timeline.set_rhythm(rhythm);
+
+        // Phase 4: Native Vocal Activity Detection & Lead Vocal Phrase Modeling
+        let side_audio = if job.channels == 2 {
+            let mut mid = Vec::new();
+            let mut side = Vec::new();
+            AudioPreprocessor::downmix_interleaved_to_mid_side(&job.audio_samples, &mut mid, &mut side);
+            if target_rate != job.sample_rate {
+                let mut resampler = AudioPreprocessor::new(1, job.sample_rate, target_rate);
+                let mut resampled = Vec::with_capacity(side.len());
+                resampler.process_mono(&side, &mut resampled);
+                Some(resampled)
+            } else {
+                Some(side)
+            }
+        } else {
+            None
+        };
+
+        let vocal_analyzer = VocalAnalyzer::new(target_rate, n_fft, hop_size);
+        let vocals = vocal_analyzer.analyze(&mono_audio, side_audio.as_deref(), &timeline, &[]);
+        timeline.set_vocals(vocals);
+
+        // Phase 4: Native Musical Structure Intelligence & Section Modeling
+        let structure_analyzer = StructureAnalyzer::new();
+        let structure = structure_analyzer.analyze(&timeline, timeline.rhythm(), timeline.vocals());
+        timeline.set_structure(structure);
 
         timeline.set_availability(FeatureAvailability::LEVEL_2);
 

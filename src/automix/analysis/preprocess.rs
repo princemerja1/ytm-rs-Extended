@@ -160,8 +160,27 @@ impl AudioPreprocessor {
             output.extend_from_slice(&interleaved[..frames]);
         } else if channels == 2 {
             let inv_2 = 0.5f32;
+            // Phase cancellation protection: detect if Mid energy is severely cancelled by out-of-phase audio
+            let mut sum_mid_sq = 0.0f32;
+            let mut sum_side_sq = 0.0f32;
             for chunk in interleaved.chunks_exact(2) {
-                output.push((chunk[0] + chunk[1]) * inv_2);
+                let m = (chunk[0] + chunk[1]) * inv_2;
+                let s = (chunk[0] - chunk[1]) * inv_2;
+                sum_mid_sq += m * m;
+                sum_side_sq += s * s;
+            }
+
+            let use_side_blend = sum_side_sq > 1e-4 && sum_mid_sq < 0.05 * sum_side_sq;
+
+            for chunk in interleaved.chunks_exact(2) {
+                let m = (chunk[0] + chunk[1]) * inv_2;
+                let val = if use_side_blend {
+                    // Blend in side component to restore cancelled out-of-phase audio
+                    m + (chunk[0] - chunk[1]) * 0.5 * inv_2
+                } else {
+                    m
+                };
+                output.push(val);
             }
         } else {
             let inv_ch = 1.0f32 / channels as f32;
@@ -169,6 +188,25 @@ impl AudioPreprocessor {
                 let sum: f32 = chunk.iter().sum();
                 output.push(sum * inv_ch);
             }
+        }
+    }
+
+    /// Decompose stereo interleaved PCM into Mid (L+R)/2 and Side (L-R)/2 channels.
+    pub fn downmix_interleaved_to_mid_side(
+        interleaved: &[f32],
+        mid: &mut Vec<f32>,
+        side: &mut Vec<f32>,
+    ) {
+        let frames = interleaved.len() / 2;
+        mid.clear();
+        mid.reserve(frames);
+        side.clear();
+        side.reserve(frames);
+
+        let inv_2 = 0.5f32;
+        for chunk in interleaved.chunks_exact(2) {
+            mid.push((chunk[0] + chunk[1]) * inv_2);
+            side.push((chunk[0] - chunk[1]) * inv_2);
         }
     }
 

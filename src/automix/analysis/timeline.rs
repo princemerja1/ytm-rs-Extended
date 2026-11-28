@@ -8,7 +8,9 @@ use crate::automix::analysis::energy::{EnergyBoundaries, EnergyFrame};
 use crate::automix::analysis::onset::Transient;
 use crate::automix::analysis::rhythm::RhythmAnalysis;
 use crate::automix::analysis::stft::SpectralFeatures;
+use crate::automix::analysis::structure::StructureAnalysis;
 use crate::automix::analysis::tempo::TempoEstimation;
+use crate::automix::analysis::vocals::VocalAnalysis;
 
 /// Explicit availability bitflags for extracted features.
 /// Never populate missing features with dummy zeros; check availability explicitly.
@@ -21,6 +23,8 @@ pub struct FeatureAvailability {
     pub tempo: bool,
     pub chroma: bool,
     pub rhythm: bool,
+    pub vocals: bool,
+    pub structure: bool,
 }
 
 impl FeatureAvailability {
@@ -32,6 +36,8 @@ impl FeatureAvailability {
         tempo: false,
         chroma: false,
         rhythm: false,
+        vocals: false,
+        structure: false,
     };
 
     pub const LEVEL_1: Self = Self {
@@ -42,6 +48,8 @@ impl FeatureAvailability {
         tempo: false,
         chroma: false,
         rhythm: false,
+        vocals: false,
+        structure: false,
     };
 
     pub const LEVEL_2: Self = Self {
@@ -52,6 +60,8 @@ impl FeatureAvailability {
         tempo: true,
         chroma: true,
         rhythm: true,
+        vocals: true,
+        structure: true,
     };
 }
 
@@ -108,6 +118,8 @@ pub struct FeatureTimeline {
     tempo: Option<TempoEstimation>,
     summary_chroma: Option<ChromaVector>,
     rhythm: Option<RhythmAnalysis>,
+    vocals: Option<VocalAnalysis>,
+    structure: Option<StructureAnalysis>,
     availability: FeatureAvailability,
 }
 
@@ -130,6 +142,8 @@ impl FeatureTimeline {
             tempo: None,
             summary_chroma: None,
             rhythm: None,
+            vocals: None,
+            structure: None,
             availability: FeatureAvailability::NONE,
         }
     }
@@ -174,6 +188,14 @@ impl FeatureTimeline {
         self.rhythm.as_ref()
     }
 
+    pub fn vocals(&self) -> Option<&VocalAnalysis> {
+        self.vocals.as_ref()
+    }
+
+    pub fn structure(&self) -> Option<&StructureAnalysis> {
+        self.structure.as_ref()
+    }
+
     pub fn availability(&self) -> FeatureAvailability {
         self.availability
     }
@@ -208,6 +230,16 @@ impl FeatureTimeline {
         self.availability.rhythm = true;
     }
 
+    pub fn set_vocals(&mut self, vocals: VocalAnalysis) {
+        self.vocals = Some(vocals);
+        self.availability.vocals = true;
+    }
+
+    pub fn set_structure(&mut self, structure: StructureAnalysis) {
+        self.structure = Some(structure);
+        self.availability.structure = true;
+    }
+
     pub fn set_availability(&mut self, availability: FeatureAvailability) {
         self.availability = availability;
     }
@@ -227,7 +259,23 @@ impl FeatureTimeline {
             0
         };
 
-        base + rhythm_size
+        let vocal_size = if let Some(ref v) = self.vocals {
+            v.frames.capacity() * std::mem::size_of::<crate::automix::analysis::vocals::VocalActivityFrame>()
+                + v.phrases.capacity() * std::mem::size_of::<crate::automix::analysis::vocals::VocalPhraseCandidate>()
+                + v.instrumental_windows.capacity() * std::mem::size_of::<crate::automix::analysis::vocals::InstrumentalWindowCandidate>()
+        } else {
+            0
+        };
+
+        let structure_size = if let Some(ref s) = self.structure {
+            s.segments.capacity() * std::mem::size_of::<crate::automix::analysis::structure::StructuralSegment>()
+                + s.boundaries.capacity() * std::mem::size_of::<crate::automix::analysis::structure::StructuralBoundary>()
+                + s.novelty_curve.capacity() * std::mem::size_of::<f32>()
+        } else {
+            0
+        };
+
+        base + rhythm_size + vocal_size + structure_size
     }
 
     /// Memory footprint per minute of audio in bytes.

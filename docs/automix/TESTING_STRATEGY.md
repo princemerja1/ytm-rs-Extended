@@ -4,19 +4,22 @@
 
 ---
 
-## 1. Test Baseline (Verified — Phase 1 Complete)
+## 1. Test Baseline (Verified — Phase 4 Complete)
 
-Running `cargo test --locked` on branch `feature/intelligent-automix` executes **705 passing tests, 0 failures, and 44 ignored tests** (692 upstream tests + **13 new Phase 1 `automix` tests** covering Groups A–H + **1 ignored Release synthetic benchmark** `automix::tests::bench_phase1_synthetic_suite`). `cargo clippy --locked --all-targets -- -D warnings` passes with **0 warnings**.
+Running `cargo test --locked` on branch `feature/intelligent-automix` executes **760 passing tests, 0 failures, and 48 ignored tests** (692 upstream tests + **13 Phase 1 `automix` tests** + **8 Phase 1.1 resampler/RT safety tests** + **15 Phase 2 analysis tests** + **8 Phase 2.1 edge-case tests** + **14 Phase 3 rhythmic tests** + **9 Phase 4 vocal & structure tests** + **1 stress test**). Running `cargo test --locked -- --ignored test_process_affinity_restriction_simulation` passes with **1 passed** (`761` total). `cargo clippy --locked --all-targets -- -D warnings` passes with **0 warnings**.
 
-### Phase 1 Automated Tests Added (`src/automix/tests.rs`)
-- **Group A (Buffer):** ordering, ring wraparound, full-buffer backpressure, empty behavior, EOS, cancellation, producer/consumer shutdown.
-- **Group B (Mixer):** passthrough, Linear/EqualPower/SmoothFadeIn/SmoothFadeOut envelopes, stereo channel consistency, correlated headroom through upstream `Limiter`, opposite-phase cancellation.
-- **Group C (Sample Accuracy):** 0-frame error on non-block-aligned start/commit/end (`317`/`817`/`1317`), clock freeze & schedule accuracy across pause/resume.
-- **Group D (Real-Time Safety):** custom `#[global_allocator]` thread-local zero-allocation proof (`0` allocs, `0` deallocs across 30 blocks including overlap + rotation + RMS + 24-band spectrum), stalled Deck B isolation, worker panic isolation, deferred consumer drop, and underrun recovery (Deck B mid-overlap, Deck A/both empty with non-advancing source clock).
-- **Group E (State Machine):** 10-state transitions, stale generation rejection, duplicate commit rejection, queue mutation, seek, pause/resume, device loss, skip, shutdown.
-- **Group F (Format Normalization):** 44.1 <-> 48 kHz pitch preservation, mono -> stereo, bit-exact passthrough, 0-frame latency alignment, full EOS flush.
-- **Group G (Stress):** 60 rapid mixed-format skips, 10 consecutive full dual-deck rotations, repeated pause/resume, clean 2 -> 0 worker shutdown.
-- **Group H (Prefetch):** bounded 30–45 s file, long-windowed, and HLS prefetch block calculations.
+### Phase 4 Automated Tests Added (`src/automix/analysis/vocals/tests.rs` & `structure/tests.rs`)
+- **Vocal Intelligence Tests:**
+  - `test_synthetic_singing_voice_detection`: Harmonicity $>0.70$, $F_1/F_2$ formants, vibrato presence ($5.5\text{ Hz}$), high vocal coverage ($>0.70$), and classification as `VocalLikely`.
+  - `test_instrument_sine_and_saw_discrimination`: Pure sine (monochromatic rejection) and sawtooth lead (absence of vocal formants/vibrato) correctly classified as `InstrumentalLikely` with zero false vocal phrase detections.
+  - `test_vocal_entry_and_exit_detection`: Isolated verse phrase from 4.0s to 10.0s accurately detected with $250\text{ ms}$ reverb decay window ($10.25\text{ s}$), `first_entry` tagged as `ShortSpokenIntro`, and instrumental mixing windows before and after.
+  - `test_reverb_decay_tail_preservation`: Reverb tail modeled within 250 ms boundary after vocal offset.
+  - `test_vocal_confidence_metrics`: Statistical coverage and confidence validation on mixed vocal/instrumental audio.
+- **Musical Structure Intelligence Tests:**
+  - `test_intro_and_outro_segmentation`: Snapping section boundaries to acoustic energy deltas, tagging `Intro` and `Outro` without corruption.
+  - `test_repeated_section_detection`: Discovery of recurring harmonic content (Chorus 1 and Chorus 2 separated by Verse) tagged as `RepeatedSection` while preserving `Intro` and `Outro`.
+  - `test_breakdown_and_drop_detection`: High-energy to quiet breakdown transition snapped to metric downbeats.
+  - `test_metric_downbeat_boundary_snapping`: Boundary snapping to closest metric downbeats with strict distance tolerance.
 
 ### Key Audio & Stream Tests Already in Upstream
 - **`src/audio.rs` (22 tests):** ALSA/WASAPI output device ranking, `started_gen`, sleep timer fade/cancel, `silent_tail`, linear crossfade mirror ramps, pause fade/instant-pause, pause-in-crossfade, `clear()` without stalling on closed/stalled devices, stereo neutrality, normalization curves & legacy key migration, AirPlay speaker volume handoff, log-volume curve switching, sample-accurate gapless chaining + norm glide, and cancelled/failed gapless gate.

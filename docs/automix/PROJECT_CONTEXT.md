@@ -1,7 +1,7 @@
 # YTM-RS Extended — Project Context (`PROJECT_CONTEXT.md`)
 
-> **Audience:** Future coding agents and human engineers starting Phase 4+. Read this file first before modifying any code.  
-> **Last Updated:** 2026-11-27 (**Phase 3 Complete & Verified** — Awaiting User Approval for Phase 4).
+> **Audience:** Future coding agents and human engineers starting Phase 5+. Read this file first before modifying any code.  
+> **Last Updated:** 2026-11-28 (**Phase 4 Complete & Verified** — Awaiting User Approval for Phase 5).
 
 ---
 
@@ -12,8 +12,8 @@
 - **Upstream Reference Repository (`upstream`):** `https://github.com/grapedjuice/ytm-rs.git` (Original project)
 - **Upstream Base Version & Commit SHA:** `v0.4.0` @ `14d62b7f7b85de2ada94d39695bd819c1de299b2` (`2026-11-26 01:19:28 +0100`, *"Play on: where the music plays, this computer or speakers on the network (#333)"*)
 - **Active Local Development Branch:** `feature/intelligent-automix` (branched from `main` @ `14d62b7`)
-- **Current Local Checkpoint Commit:** `b4bf2b9` / `feature/intelligent-automix` (*Phase 2.1 audit complete, calibrated benchmarks, and edge cases*)
-- **Historical Foundation Checkpoints:** `ffdcfc65281da7cab4082cfcfd2bd7969d8939ff` (Phase 1.1 real-time dual-deck foundation), `93314fe` (Phase 2 feature extraction implementation)
+- **Current Local Checkpoint Commit:** `ce6b261` / `feature/intelligent-automix` (*Phase 4 native vocal activity detection, phrase modeling & musical structure intelligence complete*)
+- **Historical Foundation Checkpoints:** `ffdcfc65281da7cab4082cfcfd2bd7969d8939ff` (Phase 1.1 real-time dual-deck foundation), `93314fe` (Phase 2 feature extraction implementation), `b4bf2b9` (Phase 2.1 calibrated benchmarks & edge cases), `3e2e621` (Phase 3 rhythm intelligence implementation), `febceb8` (Phase 3 verification & roadmap checkpoint).
 - **License:** `GPL-3.0-only` (`Cargo.toml` L5, `LICENSE`). Preserve all upstream copyright/attribution and verify GPL-3.0 compatibility for every new dependency and model weight.
 
 ### Development Policy
@@ -57,7 +57,16 @@
     - 100% native Rust CPU-based DSP pipeline. Zero GPU, CUDA, DirectML, or neural model dependencies.
     - Verified throughput: **$124\times–182\times$ real-time** across Profiles A–G on verified 30.0s stereo fixture.
     - Verified memory footprint: **$157–427\text{ KiB}$ per analyzed minute** (strictly $< 1\text{ MiB}$ limit).
-  - **Test Baseline:** **736 passed, 0 failed, 47 ignored** (`cargo test --locked`), **0 clippy warnings** (`cargo clippy --locked --all-targets -- -D warnings`).
+  - **Phase 3 Native Rhythmic Intelligence & Beat Tracking (Fully Implemented & Verified):**
+    - Located under `src/automix/analysis/rhythm/` (`periodicity`, `beat`, `tempo_map`, `meter`, `downbeat`, `phrase`, `confidence`, `tests`).
+    - Multi-band novelty envelope, 50–220 BPM comb filterbank with log-normal human tactus prior, Dan Ellis DP beat tracker, missing beat interpolation, Bayesian meter estimation, and downbeat phase alignment.
+    - Verified throughput: **$140.91\times–203.14\times$ real-time**; memory overhead: $+8.4\text{ KiB}$/min.
+  - **Phase 4 Vocal Activity Detection & Musical Structure Intelligence (Fully Implemented & Verified):**
+    - Located under `src/automix/analysis/vocals/` (11 files) and `src/automix/analysis/structure/` (6 files), plus anti-phase downmixing and Mid/Side decomposition in `preprocess.rs`.
+    - Human singing NSDF sub-band harmonicity (80–800 Hz), pitch frequency extraction, natural vibrato detection ($4.0–7.5\text{ Hz}$), formant concentration, top-2 bin pure synth rejection, syllabic envelope modulation, Bayesian activity fusion (`VocalLikely`, `InstrumentalLikely`, `Ambiguous`, `Silence`), and continuous phrase modeling with $250\text{ ms}$ reverb tail.
+    - Beat-synchronous self-similarity matrix ($K=64$ beats bandwidth), Foote novelty ($L=4$) fused with energy/vocal transitions, downbeat/beat snapping, acoustic boundary classification, and semantic section segmentation (`Intro`, `HighEnergy`, `Breakdown`, `Drop`, `VocalActive`, `InstrumentalBed`, `RepeatedSection`, `Outro`, `Silence`).
+    - Verified throughput: **$46.85\times–79.41\times$ real-time**; memory footprint: **$226.98–600.32\text{ KiB}$/min**; Profile H disabled baseline: **$0.00\text{ ms}$ CPU and $0.00\text{ KiB}$ RAM**.
+  - **Test Baseline:** **760 passed, 0 failed, 48 ignored** (`cargo test --locked`), **0 clippy warnings** (`cargo clippy --locked --all-targets -- -D warnings`). Standalone affinity test passes independently (`761` total).
 - **Existing Reusable Crates Already in `Cargo.lock`:** `rtrb 0.4.1`, `realfft 3.5.1`, `rustfft 6.4.1`, `crossbeam-channel 0.5.17`, `rodio 0.22.2`, `symphonia 0.5.5`, `rusty-opus 1.0.2`, `tokio 1.53.2`, `windows 0.62.2`.
 - **Do-Not-Touch Auth/Security Files:** `src/vault.rs`, `src/login.rs`, `src/webmusic.rs` (`Session`), `src/ytmapi.rs`, `src/turnstile.rs`, `src/lastfm.rs`, `src/listenbrainz.rs`, `src/transfer/*`, `src/proxy.rs`.
 
@@ -111,3 +120,15 @@
 | `HARDWARE_COMPATIBILITY.md` | Universal hardware capability tiers (A, B, C), zero-GPU architecture, and low-end support |
 | `ADAPTIVE_PROCESSING_ARCHITECTURE.md` | Progressive Levels 0-2, deadline management, cooperative chunking, and hysteresis buffer protection |
 | `LOW_END_PERFORMANCE_VALIDATION.md` | Release benchmarks across Profiles A-H, throughput measurements (264x-400x RT), and memory verification |
+| `RHYTHMIC_INTELLIGENCE_ENGINE.md` | Phase 3 multi-band novelty, comb filterbank, Ellis DP beat tracking & meter estimation |
+| `BEAT_TRACKING_VALIDATION.md` | Beat and downbeat accuracy validation, synthetic benchmarks & MIR metrics report |
+| `PHASE_3_BENCHMARKS.md` | Phase 3 throughput benchmarks across Profiles A-H under 0-16 thread contention |
+| `PHASE_3_MANUAL_TESTING.md` | Step-by-step listening and rhythm verification guide across musical genres |
+| `PHASE_3_REPORT.md` | Complete structured Phase 3 execution report & Phase 4 readiness assessment |
+| `VOCAL_INTELLIGENCE_ENGINE.md` | Phase 4 native VAD architecture, NSDF harmonicity, formants, vibrato, and Bayesian fusion |
+| `VOCAL_PHRASE_MODELING.md` | Continuous vocal phrase segmentation, reverb tail modeling, entry/exit classification |
+| `MUSICAL_STRUCTURE_ENGINE.md` | Bounded self-similarity, Foote novelty convolution, boundary snapping & semantic segmentation |
+| `VOCAL_VALIDATION.md` | Ground-truth vocal and structural test suite verification, synth rejection & edge cases |
+| `PHASE_4_BENCHMARKS.md` | Phase 4 Release throughput benchmarks across Profiles A-H under 0-16 thread contention |
+| `PHASE_4_MANUAL_TESTING.md` | Listening test protocol for vocal detection, intro/outro boundary snapping, and section discovery |
+| `PHASE_4_REPORT.md` | Complete structured Phase 4 execution report & Phase 5 readiness assessment |

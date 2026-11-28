@@ -20,8 +20,10 @@ pub mod onset;
 pub mod preprocess;
 pub mod rhythm;
 pub mod stft;
+pub mod structure;
 pub mod tempo;
 pub mod timeline;
+pub mod vocals;
 pub mod worker;
 
 #[cfg(test)]
@@ -40,5 +42,14 @@ pub use rhythm::{
 };
 pub use stft::{SpectralFeatures, StftConfig, StftProcessor, WindowKind};
 pub use tempo::{BpmCandidate, TempoEstimation, TempoEstimator};
+pub use structure::{
+    SegmentKind, StructuralBoundary, StructuralBoundaryKind, StructuralSegment, StructureAnalysis,
+    StructureAnalyzer,
+};
 pub use timeline::{FeatureAvailability, FeatureFrame, FeatureTimeline};
+pub use vocals::{
+    InstrumentalWindowCandidate, VocalActivityClassifier, VocalActivityFrame, VocalActivityState,
+    VocalAnalysis, VocalAnalyzer, VocalConfidence, VocalEntryCandidate, VocalEntryKind,
+    VocalExitCandidate, VocalFrameFeatures, VocalPhraseCandidate, VocalPhraseDetector,
+};
 pub use worker::{AnalysisJob, AnalysisLevel, AnalysisProgress, AnalysisWorker};

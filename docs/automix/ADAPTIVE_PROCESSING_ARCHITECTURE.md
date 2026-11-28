@@ -31,15 +31,16 @@ The feature extraction pipeline operates in three distinct stages:
  └── Silence & Fade Detection (Lead-in, lead-out, breakdown boundaries)
          │  (Published immediately; transition planner can proceed if deadline tight)
          ▼
-[Level 2: Rhythmic & Harmonic Characterization]
+[Level 2: Rhythmic, Vocal, Structural & Harmonic Characterization]
  ├── Onset Detection Function & Transient Peak Picking
  ├── Multi-Band Novelty & 50-220 BPM Comb Filterbank Resonance (Tactus Prior @ 124 BPM)
  ├── Dan Ellis Dynamic Programming Adaptive Beat Tracking & Missing Beat Interpolation
  ├── Metric Hypothesis Testing (4/4, 3/4, 6/8, 5/4, 7/8, Unknown)
  ├── Downbeat Phase Alignment (Bass Kick, Chroma Distance & Measure Boundaries)
- ├── Heuristic 4/8/16-Bar Phrase Candidate Grouping
- ├── Local & Segmented Tempo Mapping
- └── 12-Semitone Pitch Class Profile (Chroma) Extraction & Harmonic Summary
+ ├── 12-Semitone Pitch Class Profile (Chroma) Extraction & Harmonic Summary
+ ├── Sub-band NSDF Harmonicity (80-800 Hz), Formants & Vibrato Tracking (4.0-7.5 Hz)
+ ├── Bayesian Categorical Vocal Activity Detection & Continuous Phrase Modeling
+ └── Beat-Synchronous Self-Similarity, Foote Novelty Snapping & Semantic Section Segmentation
          │
          ▼
 [Complete Analysis Publication]
@@ -58,6 +59,8 @@ pub struct FeatureAvailability {
     pub tempo: bool,
     pub chroma: bool,
     pub rhythm: bool,
+    pub vocals: bool,
+    pub structure: bool,
 }
 ```
 

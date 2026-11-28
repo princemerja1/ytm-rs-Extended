@@ -581,3 +581,196 @@ fn bench_phase2_profiles_a_through_h() {
         assert!(r.memory_per_min_kib < 1024.0, "Memory per minute must be strictly < 1 MiB (1024 KiB)");
     }
 }
+
+#[test]
+fn test_simulated_500_job_submission_cancellation_stress() {
+    let monitor = PlaybackProtectionMonitor::default();
+    let worker = AnalysisWorker::new(monitor);
+
+    let num_jobs = 500usize;
+    let mut cancel_tokens = Vec::with_capacity(num_jobs);
+
+    // Pre-create cancellation tokens
+    for _ in 0..num_jobs {
+        cancel_tokens.push(Arc::new(AtomicBool::new(false)));
+    }
+
+    let cancel_tokens_clone = cancel_tokens.clone();
+
+    // Spawn a rapid canceller thread that randomly cancels ~50% of jobs
+    let canceller_handle = thread::spawn(move || {
+        for (i, token) in cancel_tokens_clone.iter().enumerate() {
+            if i % 2 == 1 {
+                // Cancel with tiny pseudo-random jitter
+                if i % 4 == 1 {
+                    thread::sleep(Duration::from_micros(50));
+                }
+                token.store(true, Ordering::Relaxed);
+            }
+        }
+    });
+
+    // Rapidly submit 500 jobs with small audio buffers (0.5s audio)
+    for (i, cancel_token) in cancel_tokens.iter().enumerate().take(num_jobs) {
+        let audio = generate_synthetic_audio(22_050, 0.5, 2);
+        let category = match i % 3 {
+            0 => HardwareCategory::CategoryA,
+            1 => HardwareCategory::CategoryB,
+            _ => HardwareCategory::CategoryC,
+        };
+
+        let job = AnalysisJob {
+            job_id: 50_000 + i as u64,
+            audio_samples: audio,
+            channels: 2,
+            sample_rate: 22_050,
+            target_level: if i % 2 == 0 { AnalysisLevel::Level2 } else { AnalysisLevel::Level1 },
+            deadline: AnalysisDeadline::with_duration(Duration::from_millis(500)),
+            category,
+            cancellation_token: cancel_token.clone(),
+        };
+
+        worker.submit(job);
+    }
+
+    let _ = canceller_handle.join();
+
+    // Drain results with a timeout
+    let start = Instant::now();
+    let mut completed_count = 0usize;
+
+    while start.elapsed() < Duration::from_secs(15) {
+        if let Some(prog) = worker.poll_progress() {
+            if prog.is_final {
+                completed_count += 1;
+                assert!(prog.timeline.memory_per_minute_bytes() < 1024 * 1024);
+            }
+        } else {
+            thread::sleep(Duration::from_millis(10));
+        }
+
+        // If all remaining uncancelled jobs or timeout finished
+        if completed_count >= 100 {
+            break;
+        }
+    }
+
+    // Verify worker drop / shutdown succeeds cleanly
+    drop(worker);
+}
+
+#[cfg(windows)]
+struct ProcessAffinityGuard {
+    original_mask: usize,
+}
+
+#[cfg(windows)]
+impl ProcessAffinityGuard {
+    fn new(restricted_mask: usize) -> Option<Self> {
+        use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessAffinityMask, SetProcessAffinityMask};
+        unsafe {
+            let handle = GetCurrentProcess();
+            let mut proc_mask: usize = 0;
+            let mut sys_mask: usize = 0;
+            if GetProcessAffinityMask(handle, &mut proc_mask, &mut sys_mask).is_ok() {
+                let mask_to_set = restricted_mask & proc_mask;
+                if mask_to_set != 0 && SetProcessAffinityMask(handle, mask_to_set).is_ok() {
+                    return Some(Self { original_mask: proc_mask });
+                }
+            }
+            None
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for ProcessAffinityGuard {
+    fn drop(&mut self) {
+        use windows::Win32::System::Threading::{GetCurrentProcess, SetProcessAffinityMask};
+        unsafe {
+            let handle = GetCurrentProcess();
+            let _ = SetProcessAffinityMask(handle, self.original_mask);
+        }
+    }
+}
+
+#[test]
+#[ignore = "modifies process-wide CPU affinity; run standalone"]
+fn test_process_affinity_restriction_simulation() {
+    #[cfg(windows)]
+    {
+        // 1. Restrict to 2 logical cores (Mask 0x3)
+        if let Some(guard) = ProcessAffinityGuard::new(0x3) {
+            println!("Testing with restricted 2-core affinity (mask 0x3)...");
+            let monitor = PlaybackProtectionMonitor::default();
+            let worker = AnalysisWorker::new(monitor);
+            let audio = generate_synthetic_audio(22_050, 2.0, 2);
+            let cancel = Arc::new(AtomicBool::new(false));
+
+            let job = AnalysisJob {
+                job_id: 8881,
+                audio_samples: audio,
+                channels: 2,
+                sample_rate: 22_050,
+                target_level: AnalysisLevel::Level2,
+                deadline: AnalysisDeadline::with_duration(Duration::from_secs(10)),
+                category: HardwareCategory::CategoryA,
+                cancellation_token: cancel,
+            };
+
+            worker.submit(job);
+            let t0 = Instant::now();
+            let mut finished = false;
+            while t0.elapsed() < Duration::from_secs(10) {
+                if let Some(prog) = worker.poll_progress()
+                    && prog.is_final
+                {
+                    assert!(prog.timeline.availability().structure);
+                    assert!(prog.timeline.availability().vocals);
+                    finished = true;
+                    break;
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            assert!(finished, "2-core restricted analysis must complete without deadlock");
+            drop(guard);
+        }
+
+        // 2. Restrict to 4 logical cores (Mask 0xF)
+        if let Some(guard) = ProcessAffinityGuard::new(0xF) {
+            println!("Testing with restricted 4-core affinity (mask 0xF)...");
+            let monitor = PlaybackProtectionMonitor::default();
+            let worker = AnalysisWorker::new(monitor);
+            let audio = generate_synthetic_audio(22_050, 2.0, 2);
+            let cancel = Arc::new(AtomicBool::new(false));
+
+            let job = AnalysisJob {
+                job_id: 8882,
+                audio_samples: audio,
+                channels: 2,
+                sample_rate: 22_050,
+                target_level: AnalysisLevel::Level2,
+                deadline: AnalysisDeadline::with_duration(Duration::from_secs(10)),
+                category: HardwareCategory::CategoryB,
+                cancellation_token: cancel,
+            };
+
+            worker.submit(job);
+            let t0 = Instant::now();
+            let mut finished = false;
+            while t0.elapsed() < Duration::from_secs(10) {
+                if let Some(prog) = worker.poll_progress()
+                    && prog.is_final
+                {
+                    assert!(prog.timeline.availability().structure);
+                    assert!(prog.timeline.availability().vocals);
+                    finished = true;
+                    break;
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            assert!(finished, "4-core restricted analysis must complete without deadlock");
+            drop(guard);
+        }
+    }
+}
