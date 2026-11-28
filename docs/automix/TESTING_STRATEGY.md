@@ -106,6 +106,23 @@ Because the development workstation (Intel Core i9-14900HX, 24C/32T) is substant
 4. **Conservative Rejection:**
    - Assert `is_rhythmic == false` with explicit diagnostic rejection reasons for pure digital silence and unmodulated flat noise.
 
+### 2.5 Phase 5: Harmonic, Melodic & Energy Compatibility Intelligence Testing
+1. **Reference Tuning Verification:**
+   - Assert sub-bin parabolic peak interpolation resolves test sinusoids at $440.0\text{ Hz}$ and $432.0\text{ Hz}$ within $\pm 1.0\text{ cent}$.
+2. **Camelot Circular Distance & Compatibility:**
+   - Verify circular distance calculations across all 24 keys ($1\text{A}..12\text{B}$).
+   - Assert same-key ($1.00$), dominant/subdominant ($0.90$), and relative major/minor ($0.95$) scoring vs distant clashing keys ($\le 0.40$).
+3. **Natural Minor & Key Estimation Accuracy:**
+   - Assert Pearson correlation $r \ge 0.95$ on synthetic natural minor chroma, correctly distinguishing A Minor from relative C Major.
+4. **Local Chord Candidate Recognition:**
+   - Assert correct root and chord kind classification for Major, Minor, Diminished, Augmented, Sus2, Sus4, and 7th chords.
+5. **Dissonance & Bassline Semitone Clash:**
+   - Assert that simultaneous low-frequency bass collisions drop compatibility score to $0.05$ with low-frequency clash diagnostic flags.
+6. **Pairwise Musical Compatibility:**
+   - Verify end-to-end multi-dimensional transition evaluation across overlap windows.
+7. **Silence and Noise Rejection:**
+   - Assert zero panics, no NaN/Inf outputs, and clean fallback to `MusicalKey::Unknown` under pure digital silence and flat noise.
+
 ---
 
 ## 3. Security, Privacy & Auth Testing Rules

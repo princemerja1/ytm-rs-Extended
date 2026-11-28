@@ -37,10 +37,18 @@ The feature extraction pipeline operates in three distinct stages:
  ├── Dan Ellis Dynamic Programming Adaptive Beat Tracking & Missing Beat Interpolation
  ├── Metric Hypothesis Testing (4/4, 3/4, 6/8, 5/4, 7/8, Unknown)
  ├── Downbeat Phase Alignment (Bass Kick, Chroma Distance & Measure Boundaries)
- ├── 12-Semitone Pitch Class Profile (Chroma) Extraction & Harmonic Summary
  ├── Sub-band NSDF Harmonicity (80-800 Hz), Formants & Vibrato Tracking (4.0-7.5 Hz)
  ├── Bayesian Categorical Vocal Activity Detection & Continuous Phrase Modeling
- └── Beat-Synchronous Self-Similarity, Foote Novelty Snapping & Semantic Section Segmentation
+ ├── Beat-Synchronous Self-Similarity, Foote Novelty Snapping & Semantic Section Segmentation
+ ├── Reference Pitch Tuning Estimation (Parabolic Peak Interpolation, Cents Offset)
+ ├── 12-Semitone HPCP Chroma with Harmonic Weighting (1/h) & Tuning Compensation
+ ├── 24-Key Global & Regional Key Estimation (Blended KS + Modern Temperley Profiles)
+ ├── Camelot Wheel & Open Key Bidirectional Circular Mapping
+ ├── 10-Chord Template Recognition with Temporal Median Smoothing & Bass Confirmation
+ ├── Melodic Pitch Evidence & Interval Consonance Scoring
+ ├── Plomp-Levelt Psychoacoustic Roughness & Dissonance Evaluation
+ ├── Dominant Bassline Frequency, Low-End Occupancy & Semitone Clash Detection
+ └── Macro/Micro Energy Trajectories, Loudness Delta & Frequency Congestion Evaluation
          │
          ▼
 [Complete Analysis Publication]
@@ -58,6 +66,11 @@ pub struct FeatureAvailability {
     pub onsets: bool,
     pub tempo: bool,
     pub chroma: bool,
+    pub rhythm: bool,
+    pub vocals: bool,
+    pub structure: bool,
+    pub harmony: bool,
+}
     pub rhythm: bool,
     pub vocals: bool,
     pub structure: bool,

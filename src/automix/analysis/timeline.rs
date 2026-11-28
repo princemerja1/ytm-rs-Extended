@@ -5,6 +5,7 @@
 
 use crate::automix::analysis::chroma::ChromaVector;
 use crate::automix::analysis::energy::{EnergyBoundaries, EnergyFrame};
+use crate::automix::analysis::harmony::HarmonicAnalysis;
 use crate::automix::analysis::onset::Transient;
 use crate::automix::analysis::rhythm::RhythmAnalysis;
 use crate::automix::analysis::stft::SpectralFeatures;
@@ -25,6 +26,7 @@ pub struct FeatureAvailability {
     pub rhythm: bool,
     pub vocals: bool,
     pub structure: bool,
+    pub harmony: bool,
 }
 
 impl FeatureAvailability {
@@ -38,6 +40,7 @@ impl FeatureAvailability {
         rhythm: false,
         vocals: false,
         structure: false,
+        harmony: false,
     };
 
     pub const LEVEL_1: Self = Self {
@@ -50,6 +53,7 @@ impl FeatureAvailability {
         rhythm: false,
         vocals: false,
         structure: false,
+        harmony: false,
     };
 
     pub const LEVEL_2: Self = Self {
@@ -62,6 +66,7 @@ impl FeatureAvailability {
         rhythm: true,
         vocals: true,
         structure: true,
+        harmony: true,
     };
 }
 
@@ -120,6 +125,7 @@ pub struct FeatureTimeline {
     rhythm: Option<RhythmAnalysis>,
     vocals: Option<VocalAnalysis>,
     structure: Option<StructureAnalysis>,
+    harmony: Option<HarmonicAnalysis>,
     availability: FeatureAvailability,
 }
 
@@ -144,6 +150,7 @@ impl FeatureTimeline {
             rhythm: None,
             vocals: None,
             structure: None,
+            harmony: None,
             availability: FeatureAvailability::NONE,
         }
     }
@@ -196,6 +203,10 @@ impl FeatureTimeline {
         self.structure.as_ref()
     }
 
+    pub fn harmony(&self) -> Option<&HarmonicAnalysis> {
+        self.harmony.as_ref()
+    }
+
     pub fn availability(&self) -> FeatureAvailability {
         self.availability
     }
@@ -240,6 +251,11 @@ impl FeatureTimeline {
         self.availability.structure = true;
     }
 
+    pub fn set_harmony(&mut self, harmony: HarmonicAnalysis) {
+        self.harmony = Some(harmony);
+        self.availability.harmony = true;
+    }
+
     pub fn set_availability(&mut self, availability: FeatureAvailability) {
         self.availability = availability;
     }
@@ -275,7 +291,13 @@ impl FeatureTimeline {
             0
         };
 
-        base + rhythm_size + vocal_size + structure_size
+        let harmony_size = if let Some(ref h) = self.harmony {
+            h.memory_footprint_bytes()
+        } else {
+            0
+        };
+
+        base + rhythm_size + vocal_size + structure_size + harmony_size
     }
 
     /// Memory footprint per minute of audio in bytes.
@@ -313,5 +335,10 @@ impl FeatureTimeline {
         } else {
             &[]
         }
+    }
+
+    /// Lookup references to frames within [start_secs, end_secs].
+    pub fn frames_in_range(&self, start_secs: f32, end_secs: f32) -> Vec<&FeatureFrame> {
+        self.frame_slice(start_secs, end_secs).iter().collect()
     }
 }

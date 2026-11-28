@@ -16,6 +16,7 @@
 pub mod budget;
 pub mod chroma;
 pub mod energy;
+pub mod harmony;
 pub mod onset;
 pub mod preprocess;
 pub mod rhythm;
@@ -45,6 +46,15 @@ pub use tempo::{BpmCandidate, TempoEstimation, TempoEstimator};
 pub use structure::{
     SegmentKind, StructuralBoundary, StructuralBoundaryKind, StructuralSegment, StructureAnalysis,
     StructureAnalyzer,
+};
+pub use harmony::{
+    BassCompatibilityEvaluator, BassPitchEvidence, CamelotCode, ChordCandidate, ChordKind,
+    ChordRecognizer, ChordSegment, DissonanceEstimator, EnergyCompatibilityEvaluator,
+    EnergyTrajectory, EnergyTrend, FrequencyOccupancyRisk, HarmonicAnalysis, HarmonicAnalyzer,
+    HarmonicAvailability, HarmonicConfidence, KeyCandidate, KeyEstimator, LoudnessCompatibility,
+    MelodicCompatibilityEvaluator, MelodicPitchEvidence, Mode, ModulationAnalyzer,
+    ModulationEvent, MusicalKey, PairwiseCompatibilityEvaluator, PairwiseCompatibilityResult,
+    RegionalKeyEstimate, TuningEstimate, TuningEstimator,
 };
 pub use timeline::{FeatureAvailability, FeatureFrame, FeatureTimeline};
 pub use vocals::{

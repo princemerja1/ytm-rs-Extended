@@ -120,3 +120,22 @@ $avgCpu = [math]::Round((($proc.TotalProcessorTime.TotalSeconds - $c0) / (($sw.E
 | Steady-state RAM | `140.15 MB` WS / `128.52 MB` Priv | `139.80 MB` WS / `129.43 MB` Priv | `139.89 MB` WS / `130.02 MB` Priv (`+2.69 MB` PCM rings when 2 decks active) | `+30–80 MB` bounded |
 | GPU Utilization / VRAM | `0.00%` / `38.97 MB` | `0.00%` / `38.97 MB` | `0.00%` / `38.97 MB` (**0 GPU**) | `0%` GPU AI during gaming/rendering/battery |
 | RT Mixer Block Time (256 frames = `5.33 ms`) | Upstream `3.7 µs` median | Unchanged upstream path | Single-deck `1.1 µs`, Active overlap `4.2 µs` (`0.084%` RT budget), `0` allocs | Zero avoidable dropouts |
+
+---
+
+## 6. Phase 5 Musical Intelligence Performance Baseline
+
+Measured Release benchmark results across simulated hardware profiles (Profiles A through H) with all Phase 1–5 feature extraction active:
+
+```
+Profile                             | Category               | Contention |    Time (ms) |   Throughput |  Mem/min (KiB)
+------------------------------------+------------------------+------------+--------------+--------------+---------------
+Profile A: Workstation Unrestricted | Cat C (22.05 kHz, hop 256) |          0 |    708.90 ms |      42.32x |     723.70 KiB
+Profile B: Workstation Portable     | Cat B (22.05 kHz, hop 512) |          0 |    475.17 ms |      63.14x |     369.92 KiB
+Profile C: Simulated 4-Core         | Cat B (22.05 kHz, hop 512) |          4 |    564.85 ms |      53.11x |     369.92 KiB
+Profile D: Simulated 2-Core         | Cat A (16.00 kHz, hop 512) |          2 |    384.02 ms |      78.12x |     273.01 KiB
+Profile E: Restricted Memory        | Cat A (16.00 kHz, 16 MiB max) |          0 |    369.67 ms |      81.15x |     273.01 KiB
+Profile F: Moderate Contention      | Cat B (8 threads contention) |          8 |    683.94 ms |      43.86x |     369.92 KiB
+Profile G: Heavy Contention         | Cat A (16 threads contention) |         16 |    775.04 ms |      38.71x |     273.01 KiB
+Profile H: AutoMix Disabled         | Upstream Baseline      |          0 |   0.00 ms    | N/A (0.00x)   |   0.00 KiB
+```

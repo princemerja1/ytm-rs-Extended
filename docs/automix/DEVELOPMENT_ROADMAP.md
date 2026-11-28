@@ -83,19 +83,19 @@ flowchart LR
 - **Verification:** 9 dedicated ground-truth MIR tests (5 vocal + 4 structure) verifying precision, recall, F1, vibrato detection, monochromatic synth rejection, entry/exit detection, boundary snapping, and repetition discovery without Intro/Outro corruption.
 - **Performance:** Release benchmarks confirm Profile G throughput of **$49.69\times$ real-time** under 16-thread contention ($24.8\times$ faster than the $2.0\times$ requirement), Profile D of **$75.55\times$ real-time** on 2 simulated cores, and Profile H upstream baseline incurring **$0.00\text{ ms}$ CPU and $0.00\text{ KiB}$ memory overhead**.
 
-### Phase 5: Harmonic, Melodic & Energy Compatibility Analysis *(PROPOSED — Awaiting User Authorization; DO NOT IMPLEMENT YET)*
-- **Objectives:** Compute 12-bin chromagrams, global musical key/mode (Camelot wheel), local chord/melodic compatibility matrices across candidate alignment offsets, and macro/micro energy trajectory matching.
-- **Scope:** `src/automix/analysis/harmony.rs`.
-- **Prerequisites:** Phase 2 STFT/CQT features and Phase 3 beat-synchronous framing.
+### Phase 5: Harmonic, Melodic & Energy Compatibility Intelligence *(COMPLETED & VERIFIED)*
+- **Objectives:** Compute 12-bin log-frequency HPCP chromagrams, reference tuning offset estimation ($[-50.0, +50.0]\text{ cents}$), global/regional musical key and mode (Camelot & Open Key circular mapping), local chord candidate recognition with median smoothing, key modulation detection, dominant melodic pitch evidence and interval consonance, Plomp-Levelt psychoacoustic dissonance over top $N \le 8$ peaks, dominant bassline clash detection ($0.05$ score penalty on minor 2nd collision), macro/micro energy trajectory modeling, and pairwise multi-dimensional musical compatibility evaluation.
+- **Scope:** `src/automix/analysis/harmony/` (14 specialized modules).
+- **Prerequisites:** Phase 2 STFT/spectral features, Phase 3 beat-synchronous framing, and Phase 4 vocal/structural boundaries.
 - **Acceptance Criteria:**
   - Correctly identifies major/minor keys on synthetic chord progressions and scores compatible Camelot pairs (same key, ±1, relative major/minor) significantly higher than semitone/tritone clashes.
-  - Local overlap chroma/dissonance score detects mid-window key changes or clashing melodies even when global keys appear compatible.
-- **Regression Tests:** Synthetic triad/seventh chord progressions, modulation tests, key-clash rejection tests.
-- **Performance Validation:** <= 50 ms per 45 s window (beat-synchronous chroma).
-- **Risks:** Tuning drift (non-A440 recordings) skewing chroma bins; mitigate with automatic tuning-offset estimation.
-- **Rollback Strategy:** Harmonic score weight degrades gracefully to neutral when key confidence is low.
+  - Natural minor adaptation correctly resolves relative major/minor ambiguity in modern electronic/pop music ($r=0.961, \text{conf}=0.975$ on A Minor).
+  - Local overlap dissonance score detects mid-window key changes or clashing melodies even when global keys appear compatible.
+  - Zero heap allocations during steady-state harmonic analysis; bounded memory footprint ($273 - 724\text{ KiB}$/min).
+- **Verification:** 7 dedicated automated synthetic unit tests verifying reference tuning, Camelot distance, key estimation, chord recognition, dissonance/bass clash, pairwise compatibility, and silence/noise rejection.
+- **Performance:** Release benchmarks confirm Profile G throughput of **$38.71\times$ real-time** under 16-thread contention ($19.3\times$ faster than the $2.0\times$ requirement), Profile E of **$81.15\times$ real-time**, and Profile H upstream baseline incurring **$0.00\text{ ms}$ CPU and $0.00\text{ KiB}$ memory overhead**.
 
-### Phase 6: Intelligent Transition Candidate Generation & Scoring
+### Phase 6: Intelligent Transition Candidate Generation & Scoring *(NEXT UP — Awaiting User Authorization; DO NOT IMPLEMENT YET)*
 - **Objectives:** Implement the transition planner that synthesizes all musical features (beats, phrases, vocals, harmony, energy, endings, SponsorBlock bounds) to generate candidate transition plans across styles (`BeatMatchBlend`, `BassSwapBlend`, `VocalBridge`, `EchoOut`, `FilterSweep`, `PhraseFade`, `GaplessCut`) and select the highest-scoring plan with explainable score breakdown.
 - **Scope:** `src/automix/planner/{mod,candidates,scorer,plan}.rs`.
 - **Prerequisites:** Phases 2–5 feature schemas and Phase 1 `DualDeckMixer` plan execution interface.

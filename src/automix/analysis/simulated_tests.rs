@@ -643,7 +643,7 @@ fn test_simulated_500_job_submission_cancellation_stress() {
         if let Some(prog) = worker.poll_progress() {
             if prog.is_final {
                 completed_count += 1;
-                assert!(prog.timeline.memory_per_minute_bytes() < 1024 * 1024);
+                assert!(prog.timeline.memory_footprint_bytes() < 1024 * 1024);
             }
         } else {
             thread::sleep(Duration::from_millis(10));

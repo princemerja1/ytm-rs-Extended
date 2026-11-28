@@ -1,7 +1,7 @@
 # YTM-RS Extended — Project Context (`PROJECT_CONTEXT.md`)
 
-> **Audience:** Future coding agents and human engineers starting Phase 5+. Read this file first before modifying any code.  
-> **Last Updated:** 2026-11-28 (**Phase 4 Complete & Verified** — Awaiting User Approval for Phase 5).
+> **Audience:** Future coding agents and human engineers starting Phase 6+. Read this file first before modifying any code.  
+> **Last Updated:** 2026-11-28 (**Phase 5 Complete & Verified** — Awaiting User Approval for Phase 6).
 
 ---
 
@@ -12,8 +12,8 @@
 - **Upstream Reference Repository (`upstream`):** `https://github.com/grapedjuice/ytm-rs.git` (Original project)
 - **Upstream Base Version & Commit SHA:** `v0.4.0` @ `14d62b7f7b85de2ada94d39695bd819c1de299b2` (`2026-11-26 01:19:28 +0100`, *"Play on: where the music plays, this computer or speakers on the network (#333)"*)
 - **Active Local Development Branch:** `feature/intelligent-automix` (branched from `main` @ `14d62b7`)
-- **Current Local Checkpoint Commit:** `ce6b261` / `feature/intelligent-automix` (*Phase 4 native vocal activity detection, phrase modeling & musical structure intelligence complete*)
-- **Historical Foundation Checkpoints:** `ffdcfc65281da7cab4082cfcfd2bd7969d8939ff` (Phase 1.1 real-time dual-deck foundation), `93314fe` (Phase 2 feature extraction implementation), `b4bf2b9` (Phase 2.1 calibrated benchmarks & edge cases), `3e2e621` (Phase 3 rhythm intelligence implementation), `febceb8` (Phase 3 verification & roadmap checkpoint).
+- **Current Local Checkpoint Commit:** `feature/intelligent-automix` (*Phase 5 native harmonic, melodic & energy compatibility intelligence complete*)
+- **Historical Foundation Checkpoints:** `ffdcfc65281da7cab4082cfcfd2bd7969d8939ff` (Phase 1.1 real-time dual-deck foundation), `93314fe` (Phase 2 feature extraction implementation), `b4bf2b9` (Phase 2.1 calibrated benchmarks & edge cases), `3e2e621` (Phase 3 rhythm intelligence implementation), `febceb8` (Phase 3 verification & roadmap checkpoint), `260b01f` / `ce6b261` (Phase 4 native vocal and structure intelligence complete).
 - **License:** `GPL-3.0-only` (`Cargo.toml` L5, `LICENSE`). Preserve all upstream copyright/attribution and verify GPL-3.0 compatibility for every new dependency and model weight.
 
 ### Development Policy
@@ -66,7 +66,11 @@
     - Human singing NSDF sub-band harmonicity (80–800 Hz), pitch frequency extraction, natural vibrato detection ($4.0–7.5\text{ Hz}$), formant concentration, top-2 bin pure synth rejection, syllabic envelope modulation, Bayesian activity fusion (`VocalLikely`, `InstrumentalLikely`, `Ambiguous`, `Silence`), and continuous phrase modeling with $250\text{ ms}$ reverb tail.
     - Beat-synchronous self-similarity matrix ($K=64$ beats bandwidth), Foote novelty ($L=4$) fused with energy/vocal transitions, downbeat/beat snapping, acoustic boundary classification, and semantic section segmentation (`Intro`, `HighEnergy`, `Breakdown`, `Drop`, `VocalActive`, `InstrumentalBed`, `RepeatedSection`, `Outro`, `Silence`).
     - Verified throughput: **$46.85\times–79.41\times$ real-time**; memory footprint: **$226.98–600.32\text{ KiB}$/min**; Profile H disabled baseline: **$0.00\text{ ms}$ CPU and $0.00\text{ KiB}$ RAM**.
-  - **Test Baseline:** **760 passed, 0 failed, 48 ignored** (`cargo test --locked`), **0 clippy warnings** (`cargo clippy --locked --all-targets -- -D warnings`). Standalone affinity test passes independently (`761` total).
+  - **Phase 5 Native Harmonic, Melodic & Energy Compatibility Intelligence (Fully Implemented & Verified):**
+    - Located under `src/automix/analysis/harmony/` (14 files: `tuning.rs`, `chroma.rs`, `camelot.rs`, `key.rs`, `chords.rs`, `modulation.rs`, `melody.rs`, `dissonance.rs`, `bass.rs`, `energy.rs`, `compatibility.rs`, `confidence.rs`, `mod.rs`, `tests.rs`).
+    - Parabolic sub-bin reference tuning estimation ($[-50.0, +50.0]\text{ cents}$), log-frequency HPCP chroma with harmonic weighting ($1/h$), complete 24-key Camelot/Open Key circular mapping, blended Krumhansl-Schmuckler and modern Temperley key profiling with natural minor adaptation ($r=0.961$ on natural minor), 10-chord template recognition with median smoothing and bass confirmation, sliding window key modulation detection, melodic pitch evidence and interval consonance scoring, Plomp-Levelt psychoacoustic dissonance over top $N \le 8$ peaks, dominant bass semitone clash penalization ($0.05$ score), macro/micro energy trajectory slopes, loudness delta & headroom compatibility, and pairwise multi-dimensional musical compatibility evaluation.
+    - Verified throughput: **$38.71\times–81.15\times$ real-time**; memory footprint: **$273.01–723.70\text{ KiB}$/min**; Profile H disabled baseline: **$0.00\text{ ms}$ CPU and $0.00\text{ KiB}$ RAM**.
+  - **Test Baseline:** **767 passed, 0 failed, 48 ignored** (`cargo test --locked`), **0 clippy warnings** (`cargo clippy --locked --all-targets -- -D warnings`).
 - **Existing Reusable Crates Already in `Cargo.lock`:** `rtrb 0.4.1`, `realfft 3.5.1`, `rustfft 6.4.1`, `crossbeam-channel 0.5.17`, `rodio 0.22.2`, `symphonia 0.5.5`, `rusty-opus 1.0.2`, `tokio 1.53.2`, `windows 0.62.2`.
 - **Do-Not-Touch Auth/Security Files:** `src/vault.rs`, `src/login.rs`, `src/webmusic.rs` (`Session`), `src/ytmapi.rs`, `src/turnstile.rs`, `src/lastfm.rs`, `src/listenbrainz.rs`, `src/transfer/*`, `src/proxy.rs`.
 
@@ -132,3 +136,12 @@
 | `PHASE_4_BENCHMARKS.md` | Phase 4 Release throughput benchmarks across Profiles A-H under 0-16 thread contention |
 | `PHASE_4_MANUAL_TESTING.md` | Listening test protocol for vocal detection, intro/outro boundary snapping, and section discovery |
 | `PHASE_4_REPORT.md` | Complete structured Phase 4 execution report & Phase 5 readiness assessment |
+| `HARMONIC_INTELLIGENCE_ENGINE.md` | Phase 5 harmonic engine architecture, tuning, chroma, Camelot mapping, compatibility scoring |
+| `KEY_AND_CHORD_ESTIMATION.md` | Key profiling algorithms (KS + modern Temperley), chord recognition, temporal median smoothing |
+| `MELODIC_COMPATIBILITY_ENGINE.md` | Melodic pitch evidence, Plomp-Levelt psychoacoustic dissonance, vocal phrase collision avoidance |
+| `ENERGY_COMPATIBILITY_ENGINE.md` | Micro/macro energy trajectories, loudness headroom, spectral distribution congestion |
+| `HARMONIC_VALIDATION.md` | Validation methods, synthetic tests, benchmark results |
+| `PHASE_5_BENCHMARKS.md` | Full benchmark data for Profiles A-H, throughput, memory per minute |
+| `PHASE_5_MANUAL_TESTING.md` | Procedures for manual verification with diverse audio styles, synthetic tones, keys, and chords |
+| `FEATURE_SCHEMA.md` | FeatureTimeline schema hierarchy, bounded memory footprint, and availability flags |
+| `PHASE_5_REPORT.md` | Complete structured Phase 5 execution report & Phase 6 readiness assessment |

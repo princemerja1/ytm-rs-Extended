@@ -13,6 +13,7 @@ use crossbeam_channel::{bounded, Receiver, Sender};
 use crate::automix::analysis::budget::{AnalysisDeadline, HardwareCategory, PlaybackProtectionMonitor};
 use crate::automix::analysis::chroma::ChromaExtractor;
 use crate::automix::analysis::energy::EnergyTracker;
+use crate::automix::analysis::harmony::HarmonicAnalyzer;
 use crate::automix::analysis::onset::{OnsetDetector, OnsetDetectorConfig};
 use crate::automix::analysis::preprocess::AudioPreprocessor;
 use crate::automix::analysis::rhythm::RhythmAnalyzer;
@@ -146,6 +147,8 @@ impl AnalysisWorker {
         let mut feature_frames = Vec::with_capacity(mono_audio.len() / hop_size + 16);
         let mut energy_frames = Vec::with_capacity(mono_audio.len() / hop_size + 16);
         let mut chroma_frames = Vec::with_capacity(mono_audio.len() / hop_size + 16);
+        let mut peaks_per_frame = Vec::with_capacity(mono_audio.len() / hop_size + 16);
+        let mut harmonicity_weights = Vec::with_capacity(mono_audio.len() / hop_size + 16);
 
         let n_fft = stft_config.n_fft;
         let mut cursor = 0;
@@ -180,6 +183,22 @@ impl AnalysisWorker {
             let chroma = chroma_extractor.extract_frame(stft.magnitude_spectrum());
 
             onset_detector.feed_frame(&spectral);
+
+            let mags = stft.magnitude_spectrum();
+            let mut frame_peaks = Vec::with_capacity(8);
+            let bin_res = stft_config.bin_resolution();
+            for k in 1..mags.len().saturating_sub(1) {
+                if mags[k] > mags[k - 1] && mags[k] > mags[k + 1] && mags[k] > 0.01 {
+                    let f_hz = k as f32 * bin_res;
+                    frame_peaks.push((f_hz, mags[k]));
+                }
+            }
+            frame_peaks.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+            frame_peaks.truncate(8);
+            peaks_per_frame.push(frame_peaks);
+
+            let tonal_weight = (1.0 - spectral.spectral_flatness).clamp(0.0, 1.0);
+            harmonicity_weights.push(tonal_weight);
 
             let time_secs = feature_frames.len() as f32 * stft_config.hop_duration_secs();
             let frame = FeatureFrame::from_components(
@@ -265,6 +284,17 @@ impl AnalysisWorker {
         let structure_analyzer = StructureAnalyzer::new();
         let structure = structure_analyzer.analyze(&timeline, timeline.rhythm(), timeline.vocals());
         timeline.set_structure(structure);
+
+        // Phase 5: Native Harmonic, Melodic & Energy Compatibility Intelligence
+        let harmonic_analyzer = HarmonicAnalyzer::new();
+        let harmony = harmonic_analyzer.analyze(
+            &timeline,
+            &energy_frames,
+            &peaks_per_frame,
+            &harmonicity_weights,
+            stft_config.hop_duration_secs(),
+        );
+        timeline.set_harmony(harmony);
 
         timeline.set_availability(FeatureAvailability::LEVEL_2);
 
