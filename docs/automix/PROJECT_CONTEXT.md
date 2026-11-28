@@ -1,7 +1,7 @@
 # YTM-RS Extended — Project Context (`PROJECT_CONTEXT.md`)
 
-> **Audience:** Future coding agents and human engineers starting Phase 6+. Read this file first before modifying any code.  
-> **Last Updated:** 2026-11-28 (**Phase 5 Complete & Verified** — Awaiting User Approval for Phase 6).
+> **Audience:** Future coding agents and human engineers starting Phase 7+. Read this file first before modifying any code.  
+> **Last Updated:** 2026-11-28 (**Phase 6 Complete & Verified** — Awaiting User Approval for Phase 7).
 
 ---
 
@@ -12,8 +12,8 @@
 - **Upstream Reference Repository (`upstream`):** `https://github.com/grapedjuice/ytm-rs.git` (Original project)
 - **Upstream Base Version & Commit SHA:** `v0.4.0` @ `14d62b7f7b85de2ada94d39695bd819c1de299b2` (`2026-11-26 01:19:28 +0100`, *"Play on: where the music plays, this computer or speakers on the network (#333)"*)
 - **Active Local Development Branch:** `feature/intelligent-automix` (branched from `main` @ `14d62b7`)
-- **Current Local Checkpoint Commit:** `feature/intelligent-automix` (*Phase 5 native harmonic, melodic & energy compatibility intelligence complete*)
-- **Historical Foundation Checkpoints:** `ffdcfc65281da7cab4082cfcfd2bd7969d8939ff` (Phase 1.1 real-time dual-deck foundation), `93314fe` (Phase 2 feature extraction implementation), `b4bf2b9` (Phase 2.1 calibrated benchmarks & edge cases), `3e2e621` (Phase 3 rhythm intelligence implementation), `febceb8` (Phase 3 verification & roadmap checkpoint), `260b01f` / `ce6b261` (Phase 4 native vocal and structure intelligence complete).
+- **Current Local Checkpoint Commit:** `feature/intelligent-automix` (*Phase 6 intelligent transition candidate generation, musical scoring & adaptive planning complete*)
+- **Historical Foundation Checkpoints:** `ffdcfc65281da7cab4082cfcfd2bd7969d8939ff` (Phase 1.1 real-time dual-deck foundation), `93314fe` (Phase 2 feature extraction implementation), `b4bf2b9` (Phase 2.1 calibrated benchmarks & edge cases), `3e2e621` (Phase 3 rhythm intelligence implementation), `febceb8` (Phase 3 verification & roadmap checkpoint), `260b01f` / `ce6b261` (Phase 4 native vocal and structure intelligence complete), `31c056b` (Phase 5 native harmonic, melodic and energy intelligence complete).
 - **License:** `GPL-3.0-only` (`Cargo.toml` L5, `LICENSE`). Preserve all upstream copyright/attribution and verify GPL-3.0 compatibility for every new dependency and model weight.
 
 ### Development Policy

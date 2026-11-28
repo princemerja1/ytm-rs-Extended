@@ -48,3 +48,56 @@ All collections in `FeatureTimeline` are bounded and shrunk using `shrink_to_fit
 - `key_candidates`: Capped at top 6 candidates.
 - `chords`: Bounded and median-filtered.
 - `memory_footprint_bytes()` provides deterministic byte accounting for real-time memory monitoring.
+
+---
+
+## 3. Phase 6 Transition Plan Schema (`TransitionPlan`)
+
+The `TransitionPlan` struct (`src/automix/planner/types.rs`) synthesizes timeline features into an actionable transition decision:
+
+```
+TransitionPlan
+├── plan_id: PlanId(u64)
+├── outgoing_generation: u64
+├── incoming_generation: u64
+├── outgoing_start_secs: f32
+├── outgoing_end_secs: f32
+├── incoming_start_secs: f32
+├── incoming_end_secs: f32
+├── output_start_frame: u64
+├── output_duration_frames: u64
+├── duration_secs: f32
+├── style: TransitionStyle (12 enum variants)
+├── vocal_regime: VocalRegime (I->I, V->I, I->V, V->V)
+├── alignment: AlignmentMetrics
+│   ├── beat_phase_error_secs: f32
+│   ├── downbeat_error_secs: f32
+│   ├── cumulative_drift_beats: f32
+│   ├── tempo_ratio: f32
+│   ├── bpm_delta: f32
+│   └── meter_compatible: bool
+├── advisory_tempo_plan: Option<AdvisoryTempoPlan> (Phase 7 directives)
+│   ├── target_bpm: f32
+│   ├── stretch_ratio: f32
+│   ├── stretch_deck: DeckId
+│   ├── ramp_in_bars: f32
+│   ├── ramp_out_bars: f32
+│   ├── artifact_risk: f32
+│   └── rationale: String
+├── envelope: EnvelopeKind (Linear, EqualPower, SmoothFadeIn)
+├── scores: TransitionScoreDecomposition
+│   ├── rhythm_score: f32
+│   ├── phrase_score: f32
+│   ├── vocal_score: f32
+│   ├── harmonic_score: f32
+│   ├── bass_score: f32
+│   ├── energy_score: f32
+│   ├── loudness_score: f32
+│   ├── naturalness_score: f32
+│   ├── confidence: f32
+│   ├── feasibility_score: f32
+│   └── overall_score: f32
+├── required_capabilities: ExecutionCapabilities (bitflags)
+├── status: PlanStatus (Draft, Ready, Armed, Executing, Completed, Cancelled, Fallback)
+└── rationale: String
+```

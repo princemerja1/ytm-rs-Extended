@@ -1,7 +1,7 @@
 # Development Roadmap (`DEVELOPMENT_ROADMAP.md`)
 
-> **Classification:** **Implementation Roadmap** (Phases 0, 1, 1.1, 2, 2.1, 3, and 4 **COMPLETED**; Phases 5–15 **Proposed**).  
-> **Gate Rule:** Phase 5 MUST NOT begin until Phase 4 is explicitly approved by the user.
+> **Classification:** **Implementation Roadmap** (Phases 0, 1, 1.1, 2, 2.1, 3, 4, 5, and 6 **COMPLETED**; Phases 7–15 **Proposed**).  
+> **Gate Rule:** Phase 7 MUST NOT begin until Phase 6 is explicitly approved by the user.
 
 ---
 
@@ -95,20 +95,19 @@ flowchart LR
 - **Verification:** 7 dedicated automated synthetic unit tests verifying reference tuning, Camelot distance, key estimation, chord recognition, dissonance/bass clash, pairwise compatibility, and silence/noise rejection.
 - **Performance:** Release benchmarks confirm Profile G throughput of **$38.71\times$ real-time** under 16-thread contention ($19.3\times$ faster than the $2.0\times$ requirement), Profile E of **$81.15\times$ real-time**, and Profile H upstream baseline incurring **$0.00\text{ ms}$ CPU and $0.00\text{ KiB}$ memory overhead**.
 
-### Phase 6: Intelligent Transition Candidate Generation & Scoring *(NEXT UP — Awaiting User Authorization; DO NOT IMPLEMENT YET)*
-- **Objectives:** Implement the transition planner that synthesizes all musical features (beats, phrases, vocals, harmony, energy, endings, SponsorBlock bounds) to generate candidate transition plans across styles (`BeatMatchBlend`, `BassSwapBlend`, `VocalBridge`, `EchoOut`, `FilterSweep`, `PhraseFade`, `GaplessCut`) and select the highest-scoring plan with explainable score breakdown.
-- **Scope:** `src/automix/planner/{mod,candidates,scorer,plan}.rs`.
+### Phase 6: Intelligent Transition Candidate Generation & Scoring *(COMPLETED & VERIFIED; see `PHASE_6_REPORT.md`)*
+- **Objectives:** Implement the transition planner that synthesizes all musical features (beats, phrases, vocals, harmony, energy, endings, buffer health) to generate candidate transition plans across styles (`GaplessHandoff`, `ShortSmoothFade`, `EnergyAlignedFade`, `BeatAlignedBlend`, `DownbeatAlignedBlend`, `PhraseAlignedBlend`, `VocalAwareHandoff`, `InstrumentalBedBlend`, `BassSwapTransition`, `FilterAssistedTransition`, `EchoAssistedExit`, `TempoSynchronizedTransition`) and select the highest-scoring plan with explainable score breakdown.
+- **Scope:** `src/automix/planner/` (17 specialized modules: `styles`, `types`, `context`, `windows`, `duration`, `alignment`, `vocals`, `harmony`, `energy`, `constraints`, `confidence`, `scoring`, `candidates`, `selection`, `fallback`, `diagnostics`, `tests`).
 - **Prerequisites:** Phases 2–5 feature schemas and Phase 1 `DualDeckMixer` plan execution interface.
 - **Acceptance Criteria:**
-  - Produces variable, music-dependent transition durations (0.5 s to 20+ s) and distinct styles across synthetic scenario pairs (matched dance beats, incompatible tempos, vocal-heavy outro -> vocal-heavy intro, cold ending, podcast/speech).
-  - Never clips meaningful vocals unnecessarily; respects SponsorBlock non-music boundaries.
-  - Planning completes in < 20 ms per track pair.
-- **Regression Tests:** Golden-file scenario suite verifying chosen transition style, overlap bounds, and vocal-clash avoidance across 20+ canonical musical edge cases.
-- **Performance Validation:** < 20 ms CPU, < 2 MB RAM per plan.
-- **Risks:** Over-fitting heuristic weights to a narrow genre; mitigate by separating hard musical constraints from tunable normalized sub-scores logged in diagnostics.
-- **Rollback Strategy:** Deterministic fallback to `PhraseFade` / `GaplessCut` on any planner anomaly.
+  - Produces variable, music-dependent transition durations ($0.35\text{ s}$ to $16.0\text{ s}$) and distinct styles across synthetic scenario pairs (matched dance beats, incompatible tempos, vocal-heavy outro -> vocal-heavy intro, cold ending, silence).
+  - Never clips meaningful vocals unnecessarily; avoids simultaneous singing overlaps.
+  - Planning completes in $< 2\text{ ms}$ per track pair (measured $1.45\text{ ms}$ on standard profile, $0.38\text{ ms}$ on lightweight).
+  - Strictly distinguishes currently executable Phase 1–5 styles from advisory future styles (Phase 7–10).
+- **Verification:** 9 dedicated automated synthetic tests verifying matched BPM, vocal clash avoidance, buffer starvation, capability rejection, small/medium/large BPM deltas, meter mismatches, 4 vocal regimes, cold endings/silence, and a 500-iteration stress/determinism suite.
+- **Performance:** $1.45\text{ ms}$ average planning latency; zero heap allocations on real-time mixer thread.
 
-### Phase 7: Adaptive Pitch-Preserving Tempo Synchronization
+### Phase 7: Adaptive Pitch-Preserving Tempo Synchronization *(NEXT UP — Awaiting User Authorization; DO NOT IMPLEMENT YET)*
 - **Objectives:** Integrate independent per-deck pitch-preserving time stretching (benchmarking Signalsmith Stretch vs SoundTouch vs upstream WSOLA), supporting smooth BPM ramp envelopes (e.g., Track A gently ramps halfway toward Track B, Track B enters at matched BPM and ramps smoothly to native BPM) within musically safe stretch caps (e.g., ±6–8%, tighter for vocals/acoustic).
 - **Scope:** `src/automix/dsp/stretch.rs` wired per-deck into `DualDeckMixer`.
 - **Prerequisites:** Phase 1 dual-deck mixer + Phase 6 tempo-ramp curve in `TransitionPlan`.

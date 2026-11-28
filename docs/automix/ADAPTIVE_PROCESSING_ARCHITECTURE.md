@@ -52,6 +52,13 @@ The feature extraction pipeline operates in three distinct stages:
          │
          ▼
 [Complete Analysis Publication]
+         │
+         ▼
+[Phase 6: Adaptive Intelligent Transition Planner]
+ ├── Candidate Generation (WindowFinder & DurationSelector)
+ ├── Multi-Objective Scoring (Rhythm, Harmony, Vocals, Energy, Naturalness)
+ ├── Physical Constraint & Capability Gate (Phase 1-5 Baseline Verification)
+ └── Atomic Schedule Handoff (Sample-Accurate Output-Clock Frame Anchor)
 ```
 
 ### 2.1 Explicit Feature Availability

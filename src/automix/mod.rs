@@ -21,6 +21,7 @@ pub mod deck;
 pub mod decoder;
 pub mod diagnostics;
 pub mod mixer;
+pub mod planner;
 pub mod transition;
 
 #[cfg(test)]

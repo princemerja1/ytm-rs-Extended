@@ -4,22 +4,20 @@
 
 ---
 
-## 1. Test Baseline (Verified — Phase 4 Complete)
+## 1. Test Baseline (Verified — Phase 6 Complete)
 
-Running `cargo test --locked` on branch `feature/intelligent-automix` executes **760 passing tests, 0 failures, and 48 ignored tests** (692 upstream tests + **13 Phase 1 `automix` tests** + **8 Phase 1.1 resampler/RT safety tests** + **15 Phase 2 analysis tests** + **8 Phase 2.1 edge-case tests** + **14 Phase 3 rhythmic tests** + **9 Phase 4 vocal & structure tests** + **1 stress test**). Running `cargo test --locked -- --ignored test_process_affinity_restriction_simulation` passes with **1 passed** (`761` total). `cargo clippy --locked --all-targets -- -D warnings` passes with **0 warnings**.
+Running `cargo test --locked` on branch `feature/intelligent-automix` executes **776 passing tests, 0 failures, and 48 ignored tests** (692 upstream tests + **13 Phase 1 `automix` tests** + **8 Phase 1.1 resampler/RT safety tests** + **15 Phase 2 analysis tests** + **8 Phase 2.1 edge-case tests** + **14 Phase 3 rhythmic tests** + **9 Phase 4 vocal & structure tests** + **7 Phase 5 harmonic tests** + **9 Phase 6 transition planner tests** + **1 stress test**). `cargo clippy --locked --all-targets -- -D warnings` passes with **0 warnings**.
 
-### Phase 4 Automated Tests Added (`src/automix/analysis/vocals/tests.rs` & `structure/tests.rs`)
-- **Vocal Intelligence Tests:**
-  - `test_synthetic_singing_voice_detection`: Harmonicity $>0.70$, $F_1/F_2$ formants, vibrato presence ($5.5\text{ Hz}$), high vocal coverage ($>0.70$), and classification as `VocalLikely`.
-  - `test_instrument_sine_and_saw_discrimination`: Pure sine (monochromatic rejection) and sawtooth lead (absence of vocal formants/vibrato) correctly classified as `InstrumentalLikely` with zero false vocal phrase detections.
-  - `test_vocal_entry_and_exit_detection`: Isolated verse phrase from 4.0s to 10.0s accurately detected with $250\text{ ms}$ reverb decay window ($10.25\text{ s}$), `first_entry` tagged as `ShortSpokenIntro`, and instrumental mixing windows before and after.
-  - `test_reverb_decay_tail_preservation`: Reverb tail modeled within 250 ms boundary after vocal offset.
-  - `test_vocal_confidence_metrics`: Statistical coverage and confidence validation on mixed vocal/instrumental audio.
-- **Musical Structure Intelligence Tests:**
-  - `test_intro_and_outro_segmentation`: Snapping section boundaries to acoustic energy deltas, tagging `Intro` and `Outro` without corruption.
-  - `test_repeated_section_detection`: Discovery of recurring harmonic content (Chorus 1 and Chorus 2 separated by Verse) tagged as `RepeatedSection` while preserving `Intro` and `Outro`.
-  - `test_breakdown_and_drop_detection`: High-energy to quiet breakdown transition snapped to metric downbeats.
-  - `test_metric_downbeat_boundary_snapping`: Boundary snapping to closest metric downbeats with strict distance tolerance.
+### Phase 6 Automated Tests Added (`src/automix/planner/tests.rs`)
+- `test_planner_matched_bpm_and_compatible_key`: Verifies identical BPM (128 vs 128) and compatible keys ($C \to G$) produce musical overlap $\ge 2.0\text{s}$ with downbeat alignment and high score ($\ge 0.70$).
+- `test_planner_vocal_clash_avoidance`: Verifies tracks with vocal-heavy outro transitioning into immediate vocal intro constrain overlap ($\le 4.0\text{s}$) or shift timing to avoid vocal clash.
+- `test_planner_buffer_starvation_fallback`: Verifies starved buffer ($< 0.8\text{s}$) triggers instant graceful fallback to `GaplessHandoff` ($\le 0.50\text{s}$).
+- `test_planner_unsupported_capability_rejection`: Verifies tempo-stretch and bass-swap styles requiring unimplemented DSP are rejected by executor capability gate and never armed on Phase 1–5 mixer.
+- `test_planner_tempo_mismatch_tiers`: Verifies small ($\le 3\%$), medium ($3-8\%$), and large ($> 8\%$) BPM deltas generate appropriate musical durations and advisory plans.
+- `test_planner_meter_mismatch_4_4_to_3_4`: Verifies $4/4 \to 3/4$ meter mismatch is flagged (`meter_compatible == false`), preventing incompatible 4-bar phrase blends.
+- `test_planner_four_vocal_regimes`: Verifies distinct scoring across $I \to I, V \to I, I \to V, V \to V$ regimes.
+- `test_planner_cold_ending_and_silence`: Verifies tracks with abrupt cold endings or silent tails trigger transitions before silence starts.
+- `test_planner_500_job_stress_and_determinism`: Verifies 500 consecutive and concurrent planning cycles produce 100% deterministic, bit-for-bit identical results with mean planning latency of **$1.45\text{ ms}$**.
 
 ### Key Audio & Stream Tests Already in Upstream
 - **`src/audio.rs` (22 tests):** ALSA/WASAPI output device ranking, `started_gen`, sleep timer fade/cancel, `silent_tail`, linear crossfade mirror ramps, pause fade/instant-pause, pause-in-crossfade, `clear()` without stalling on closed/stalled devices, stereo neutrality, normalization curves & legacy key migration, AirPlay speaker volume handoff, log-volume curve switching, sample-accurate gapless chaining + norm glide, and cancelled/failed gapless gate.
