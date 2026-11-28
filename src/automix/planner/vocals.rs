@@ -39,7 +39,9 @@ impl VocalCompatibilityScorer {
     ///
     /// Accounts for:
     /// - Actual timeline vocal coverage (missing coverage never inflates to InstrumentalToInstrumental = 1.0)
-    /// - Outgoing vocal phrase preservation (penalizes fading out mid-phrase)
+    /// - Outgoing vocal phrase preservation (penalizes fading out mid-phrase on non-redundant material)
+    /// - Repetition-aware compatible vocal overlap when outgoing window is a redundant vocal repetition
+    ///   (`redundancy_confidence >= 0.50`) in compatible harmony (`harmonic_compat >= 0.65`)
     /// - Incoming first sustained main vocal entry timing (prefers blending before main vocal enters)
     /// - Gain-weighted simultaneous vocal duration modulated by local harmonic compatibility
     pub fn evaluate_detailed(
@@ -50,9 +52,32 @@ impl VocalCompatibilityScorer {
         envelope: EnvelopeKind,
         harmonic_compat: f32,
     ) -> VocalEvaluation {
+        let outgoing_redundancy = Self::window_redundancy_confidence(timeline_a, window_a);
+        Self::evaluate_detailed_with_redundancy(
+            timeline_a,
+            timeline_b,
+            window_a,
+            window_b,
+            envelope,
+            harmonic_compat,
+            outgoing_redundancy,
+        )
+    }
+
+    /// Detailed vocal evaluation with explicit outgoing repetition redundancy confidence (Phase 6.3).
+    pub fn evaluate_detailed_with_redundancy(
+        timeline_a: Option<&FeatureTimeline>,
+        timeline_b: Option<&FeatureTimeline>,
+        window_a: (f32, f32),
+        window_b: (f32, f32),
+        envelope: EnvelopeKind,
+        harmonic_compat: f32,
+        outgoing_redundancy_confidence: f32,
+    ) -> VocalEvaluation {
         let (start_a, end_a) = window_a;
         let (start_b, end_b) = window_b;
         let dur = (end_a - start_a).min(end_b - start_b).max(0.01);
+        let redundant_compat = outgoing_redundancy_confidence >= 0.50 && harmonic_compat >= 0.65;
 
         let cov_a = timeline_a.filter(|t| t.vocals().is_some()).map_or(0.0, |t| t.coverage_ratio(start_a, end_a));
         let cov_b = timeline_b.filter(|t| t.vocals().is_some()).map_or(0.0, |t| t.coverage_ratio(start_b, end_b));
@@ -125,6 +150,8 @@ impl VocalCompatibilityScorer {
 
         // 1. Outgoing vocal phrase preservation penalty:
         // Penalize cutting off Deck A (`end_a`) in the middle of an active vocal phrase (before it finishes).
+        // When exiting during a redundant repeated vocal chorus/hook in compatible harmony,
+        // relax cutoff penalty so we don't force waiting until the final repeated outro line ends.
         let mut outgoing_cutoff_penalty = 0.0f32;
         if let Some(voc_a) = timeline_a.and_then(|t| t.vocals()) {
             for phrase in &voc_a.phrases {
@@ -138,25 +165,36 @@ impl VocalCompatibilityScorer {
                 }
             }
         }
+        if redundant_compat {
+            let relief = (1.0 - outgoing_redundancy_confidence).clamp(0.0, 0.35);
+            outgoing_cutoff_penalty *= relief;
+        }
 
         // 2. Incoming first sustained main vocal entry timing penalty:
-        // When Deck B has an instrumental intro (>= 1.5s before main vocal), prefer finishing the transition
-        // (or having Deck A already attenuated <= 0.35 gain) before Deck B's main singing begins!
+        // When Deck B has an instrumental intro (>= 1.2s from `start_b` before main vocal), prefer finishing
+        // the transition (or having Deck A already attenuated <= 0.35 gain) before Deck B's main singing begins.
         let mut incoming_entry_penalty = 0.0f32;
         if let Some(voc_b) = timeline_b.and_then(|t| t.vocals()) {
             let main_entry = voc_b.first_main_entry.as_ref().or(voc_b.first_entry.as_ref());
             if let Some(entry) = main_entry {
                 let entry_rel = entry.timestamp_secs - start_b;
-                // Only apply pre-vocal intro preference if the track actually HAS an intro (>= 1.2s)
+                // Only apply pre-vocal intro preference if the track actually HAS an intro (>= 1.2s) from start_b
                 if entry_rel >= 1.2 && entry_rel < dur {
                     let entry_progress = (entry_rel / dur).clamp(0.0, 1.0);
                     let (g_a_at_entry, _) = envelope.gains(entry_progress);
                     if g_a_at_entry > 0.35 {
                         // Deck A is still prominent when Deck B's lead vocal starts
                         let base_p = ((g_a_at_entry - 0.35) * 0.45).clamp(0.0, 0.30);
-                        // Double penalty if Deck A is ALSO singing at that moment
-                        let va_at_entry = Self::vocal_state_at(timeline_a, start_a + entry_rel) == VocalActivityState::VocalLikely;
-                        incoming_entry_penalty = if va_at_entry { (base_p + 0.18).min(0.48) } else { base_p };
+                        // Double penalty if Deck A is ALSO singing at that moment (unless redundant compatible repetition)
+                        let va_at_entry =
+                            Self::vocal_state_at(timeline_a, start_a + entry_rel) == VocalActivityState::VocalLikely;
+                        incoming_entry_penalty = if va_at_entry && !redundant_compat {
+                            (base_p + 0.18).min(0.48)
+                        } else if redundant_compat {
+                            base_p * 0.50
+                        } else {
+                            base_p
+                        };
                     }
                 }
             }
@@ -165,14 +203,29 @@ impl VocalCompatibilityScorer {
         // 3. Base vocal regime compatibility score (smooth, harmonic-aware, gain-weighted)
         let base_score = match regime {
             VocalRegime::InstrumentalToInstrumental => 0.96,
-            VocalRegime::VocalToInstrumental => 0.88,
+            VocalRegime::VocalToInstrumental => {
+                if redundant_compat {
+                    let red_norm = ((outgoing_redundancy_confidence - 0.50) / 0.50).clamp(0.0, 1.0);
+                    0.88 + 0.06 * red_norm
+                } else {
+                    0.88
+                }
+            }
             VocalRegime::InstrumentalToVocal => 0.84,
             VocalRegime::Ambiguous => 0.62,
             VocalRegime::VocalToVocal => {
                 // Continuous gain-weighted vocal overlap evaluation modulated by harmonic consonance
                 let harm_relief = ((harmonic_compat - 0.55).max(0.0) / 0.45) * 0.25;
-                let clash = (sim_vocal_weighted_secs * 0.28 + sim_vocal_raw_secs * 0.06).clamp(0.0, 0.85);
-                (0.74 - clash + harm_relief).clamp(0.10, 0.82)
+                if redundant_compat {
+                    // Compatible outgoing redundant vocal repetition: avoid artificial penalty while still
+                    // discouraging extreme sustained lead-on-lead overlaps.
+                    let red_scale = ((outgoing_redundancy_confidence - 0.50) / 0.50).clamp(0.0, 1.0);
+                    let clash = (sim_vocal_weighted_secs * 0.08 + sim_vocal_raw_secs * 0.02).clamp(0.0, 0.35);
+                    (0.76 + 0.06 * red_scale - clash + harm_relief * 0.75).clamp(0.42, 0.88)
+                } else {
+                    let clash = (sim_vocal_weighted_secs * 0.28 + sim_vocal_raw_secs * 0.06).clamp(0.0, 0.85);
+                    (0.74 - clash + harm_relief).clamp(0.10, 0.82)
+                }
             }
         };
 
@@ -189,6 +242,36 @@ impl VocalCompatibilityScorer {
             incoming_entry_penalty,
             confidence,
         }
+    }
+
+    /// Extracts outgoing repetition redundancy confidence over `window_a` from `StructureAnalysis::repetition`.
+    fn window_redundancy_confidence(timeline_a: Option<&FeatureTimeline>, window_a: (f32, f32)) -> f32 {
+        let Some(rep) = timeline_a
+            .and_then(|t| t.structure())
+            .and_then(|s| s.repetition.as_ref())
+        else {
+            return 0.0;
+        };
+        let (start_a, end_a) = window_a;
+        let win_dur = (end_a - start_a).max(0.01);
+        let mut best_overlap = 0.0f32;
+        let mut best_redundancy = 0.0f32;
+
+        for fam in &rep.families {
+            for occ in &fam.occurrences {
+                if occ.occurrence_index < 2 || occ.future_unique_content_risk >= 0.45 {
+                    continue;
+                }
+                let ov_start = start_a.max(occ.start_secs);
+                let ov_end = end_a.min(occ.end_secs);
+                let ov = (ov_end - ov_start).max(0.0);
+                if ov > best_overlap && ov >= 0.35 * win_dur.min(occ.duration_secs().max(0.5)) {
+                    best_overlap = ov;
+                    best_redundancy = occ.redundancy_likelihood;
+                }
+            }
+        }
+        best_redundancy
     }
 
     fn vocal_state_at(timeline: Option<&FeatureTimeline>, t: f32) -> VocalActivityState {

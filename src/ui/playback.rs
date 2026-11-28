@@ -644,8 +644,13 @@ impl App {
 
     /// Drop any staged gapless next track (when the queue, repeat/shuffle, or settings change).
     pub(super) fn clear_staged(&mut self) {
-        if self.staged.take().is_some() {
+        let had_staged = self.staged.take().is_some();
+        if had_staged {
             self.audio.status.staged_gen.store(0, Ordering::Release);
+            self.audio.send(AudioCmd::ClearNext);
+        } else if crate::automix::DevConfig::is_enabled() && self.generation > 0 {
+            // REV-09: Even before Deck B stages, queue/repeat/shuffle mutations must cancel
+            // any proactive prefetch analysis so a stale timeline can never be inherited.
             self.audio.send(AudioCmd::ClearNext);
         }
     }
@@ -735,7 +740,7 @@ impl App {
         self.backend.request(Req::GaplessStarted { video_id: shown.id.clone(), generation });
         self.show_in_media(&shown);
         if let Some(m) = &mut self.media {
-            m.start(Duration::ZERO);
+            m.start(self.audio.status.position());
         }
         self.request_art();
         self.refresh_lyrics(shown);

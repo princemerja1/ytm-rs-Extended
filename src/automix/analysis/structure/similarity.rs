@@ -89,15 +89,20 @@ impl BoundedSelfSimilarity {
             }
         }
 
-        // Fallback: Uniform 0.5s grid
-        let track_dur = timeline.duration_secs();
+        // Fallback: Uniform 0.5s grid anchored to the analyzed span [a_start, a_end]
+        let a_start = timeline.analyzed_start_secs();
+        let a_end = timeline.analyzed_end_secs();
+        let span_dur = (a_end - a_start).max(0.0);
+        if span_dur <= 0.0 {
+            return Vec::new();
+        }
         let step = 0.5f32;
-        let n_steps = (track_dur / step).ceil() as usize;
+        let n_steps = (span_dur / step).ceil() as usize;
         let mut vectors = Vec::with_capacity(n_steps);
 
         for idx in 0..n_steps {
-            let start_t = idx as f32 * step;
-            let end_t = (start_t + step).min(track_dur);
+            let start_t = a_start + idx as f32 * step;
+            let end_t = (start_t + step).min(a_end);
             let slice = timeline.frame_slice(start_t, end_t);
             let vec = Self::pool_slice(slice, start_t, idx, vocals);
             vectors.push(vec);

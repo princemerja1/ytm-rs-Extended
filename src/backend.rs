@@ -1744,6 +1744,14 @@ impl Backend {
         if let Some(cfg) = crate::automix::DevConfig::from_env() {
             let limit = shared.set_prefetch_window_secs(cfg.prefetch_window_secs);
             log::debug!("prefetch {video_id}: automix window {} s -> {limit} blocks", cfg.prefetch_window_secs);
+            if !shared.feed {
+                self.audio.send(AudioCmd::PrefetchReady {
+                    after: generation,
+                    video_id: video_id.clone(),
+                    shared: shared.clone(),
+                    duration_ms: shared.duration_ms,
+                });
+            }
         }
         if let Some((_, old)) = prefetched.replace((video_id, shared)) {
             old.cancel();

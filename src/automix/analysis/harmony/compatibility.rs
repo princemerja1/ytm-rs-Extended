@@ -169,7 +169,7 @@ impl PairwiseCompatibilityEvaluator {
         };
 
         // 4. Gain-, Occupancy-, Duration-, and Confidence-Weighted Bass Compatibility
-        let bass_compat = Self::evaluate_local_bass_compatibility(
+        let (bass_compat, bass_conf) = Self::evaluate_local_bass_compatibility(
             timeline_a,
             timeline_b,
             (start_a, end_a),
@@ -230,7 +230,7 @@ impl PairwiseCompatibilityEvaluator {
             + 0.15 * bass_compat;
 
         let penalty = 0.40 * dissonance_risk
-            + 0.30 * (1.0 - bass_compat)
+            + 0.30 * (1.0 - bass_compat) * bass_conf
             + 0.30 * vocal_conflict_risk;
 
         let raw_overall = harmonic_subscore * (1.0 - 0.60 * penalty) + 0.12 * energy_compat;
@@ -244,7 +244,10 @@ impl PairwiseCompatibilityEvaluator {
 
         let conf_a = timeline_a.harmony().map(|h| h.confidence.overall_confidence).unwrap_or(0.0);
         let conf_b = timeline_b.harmony().map(|h| h.confidence.overall_confidence).unwrap_or(0.0);
-        let confidence = (0.50 * (conf_a + conf_b) * coverage + 0.10 * melodic_conf * window_coverage).clamp(0.0, 1.0);
+        let confidence = (0.50 * (conf_a + conf_b) * coverage
+            + 0.08 * melodic_conf * window_coverage
+            + 0.04 * bass_conf * window_coverage)
+            .clamp(0.0, 1.0);
 
         let explanation = HarmonicConfidence::format_explanation(
             key_a,
@@ -353,6 +356,10 @@ impl PairwiseCompatibilityEvaluator {
     }
 
     /// Evaluates bass compatibility weighted by actual bass occupancy, crossfade gain, duration, and confidence.
+    ///
+    /// Returns `(bass_compatibility, bass_confidence)`. When harmonic/bass analysis is unavailable
+    /// or `bass_notes` is empty on either track (e.g., Level 1 timeline), returns neutral `(0.55, 0.0)`
+    /// rather than an inflated sentinel score.
     fn evaluate_local_bass_compatibility(
         timeline_a: &FeatureTimeline,
         timeline_b: &FeatureTimeline,
@@ -360,17 +367,25 @@ impl PairwiseCompatibilityEvaluator {
         window_b: (f32, f32),
         envelope: EnvelopeKind,
         steps: usize,
-    ) -> f32 {
+    ) -> (f32, f32) {
         let (start_a, end_a) = window_a;
         let (start_b, end_b) = window_b;
         let dur = (end_a - start_a).min(end_b - start_b).max(0.01);
         let step_dt = dur / steps as f32;
 
-        let Some(harm_a) = timeline_a.harmony() else { return 0.75; };
-        let Some(harm_b) = timeline_b.harmony() else { return 0.75; };
+        let Some(harm_a) = timeline_a.harmony() else { return (0.55, 0.0); };
+        let Some(harm_b) = timeline_b.harmony() else { return (0.55, 0.0); };
+        if harm_a.bass_notes.is_empty()
+            || harm_b.bass_notes.is_empty()
+            || timeline_a.coverage_ratio(start_a, end_a) < 0.35
+            || timeline_b.coverage_ratio(start_b, end_b) < 0.35
+        {
+            return (0.55, 0.0);
+        }
 
         let mut score_sum = 0.0f32;
         let mut weight_sum = 0.0f32;
+        let mut conf_sum = 0.0f32;
         let mut both_bass_steps = 0usize;
 
         for s in 0..steps {
@@ -401,18 +416,23 @@ impl PairwiseCompatibilityEvaluator {
                 let w = w_gain * conf;
                 score_sum += raw_compat * w;
                 weight_sum += w;
+                conf_sum += conf;
             }
         }
 
         if both_bass_steps == 0 || weight_sum < 1e-4 {
-            // If at least one deck lacks tonal bass in the overlap, there is minimal low-end clash
-            return 0.88;
+            // Both tracks have analyzed bass evidence, and at least one deck lacks tonal bass
+            // in the overlap window, so low-end clash risk is minimal.
+            return (0.88, 0.50);
         }
 
         let occupancy = (both_bass_steps as f32 / steps as f32).clamp(0.0, 1.0);
         let raw_avg = (score_sum / weight_sum).clamp(0.0, 1.0);
+        let mean_conf = (conf_sum / both_bass_steps as f32).clamp(0.0, 1.0);
+        let bass_conf = (mean_conf * (0.40 + 0.60 * occupancy)).clamp(0.0, 1.0);
         // Scale bass clash severity by actual simultaneous bass occupancy (brief passing clash != sustained clash)
-        (0.88 * (1.0 - occupancy) + raw_avg * occupancy).clamp(0.05, 1.0)
+        let bass_score = (0.88 * (1.0 - occupancy) + raw_avg * occupancy).clamp(0.05, 1.0);
+        (bass_score, bass_conf)
     }
 
     fn slice_melodies(timeline: &FeatureTimeline, start: f32, end: f32) -> &[MelodicPitchEvidence] {
@@ -483,5 +503,124 @@ impl PairwiseCompatibilityEvaluator {
             }
         }
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::automix::analysis::harmony::{BassPitchEvidence, HarmonicAnalysis};
+    use crate::automix::analysis::timeline::FeatureFrame;
+
+    fn make_basic_timeline(duration_secs: f32) -> FeatureTimeline {
+        let mut tl = FeatureTimeline::new(22_050, 512);
+        let hop = 512.0 / 22_050.0;
+        let n = (duration_secs / hop).ceil() as usize;
+        let mut frames = Vec::with_capacity(n);
+        for i in 0..n {
+            let mut chroma = ChromaVector::default();
+            chroma.values[0] = 1.0;
+            chroma.values[4] = 0.8;
+            chroma.values[7] = 0.9;
+            frames.push(FeatureFrame {
+                timestamp_secs: i as f32 * hop,
+                frame_index: i as u32,
+                rms: 0.20,
+                loudness_db: -14.0,
+                chroma,
+                ..Default::default()
+            });
+        }
+        tl.set_frames(frames, duration_secs);
+        tl
+    }
+
+    #[test]
+    fn test_level1_missing_harmony_returns_neutral_bass_never_075() {
+        let tl_a = make_basic_timeline(8.0);
+        let tl_b = make_basic_timeline(8.0);
+
+        let (bass_score, bass_conf) = PairwiseCompatibilityEvaluator::evaluate_local_bass_compatibility(
+            &tl_a,
+            &tl_b,
+            (2.0, 6.0),
+            (0.0, 4.0),
+            EnvelopeKind::EqualPower,
+            16,
+        );
+        assert!((bass_score - 0.55).abs() < 1e-5, "Expected neutral 0.55, got {bass_score}");
+        assert_eq!(bass_conf, 0.0, "Missing harmony must report bass_conf == 0.0");
+
+        let res = PairwiseCompatibilityEvaluator::evaluate(&tl_a, &tl_b, (2.0, 6.0), (0.0, 4.0));
+        assert!((res.bass_compatibility - 0.55).abs() < 1e-5, "Expected neutral 0.55, got {}", res.bass_compatibility);
+        assert_eq!(res.confidence, 0.0, "L1 timelines without harmony must have 0.0 confidence");
+    }
+
+    #[test]
+    fn test_empty_bass_notes_returns_neutral_bass_with_zero_conf() {
+        let mut tl_a = make_basic_timeline(8.0);
+        let mut tl_b = make_basic_timeline(8.0);
+        tl_a.set_harmony(HarmonicAnalysis::default());
+        tl_b.set_harmony(HarmonicAnalysis::default());
+
+        let (bass_score, bass_conf) = PairwiseCompatibilityEvaluator::evaluate_local_bass_compatibility(
+            &tl_a,
+            &tl_b,
+            (2.0, 6.0),
+            (0.0, 4.0),
+            EnvelopeKind::EqualPower,
+            16,
+        );
+        assert!((bass_score - 0.55).abs() < 1e-5, "Empty bass_notes must return neutral 0.55, got {bass_score}");
+        assert_eq!(bass_conf, 0.0, "Empty bass_notes must report bass_conf == 0.0");
+    }
+
+    #[test]
+    fn test_tonal_bass_unison_vs_semitone_clash() {
+        let make_bass_tl = |pc: u8| {
+            let mut tl = make_basic_timeline(8.0);
+            let mut notes = Vec::new();
+            for i in 0..32 {
+                notes.push(BassPitchEvidence {
+                    timestamp_secs: i as f32 * 0.25,
+                    pitch_hz: 65.41,
+                    pitch_class: pc,
+                    energy: 0.6,
+                    confidence: 0.9,
+                    is_tonal: true,
+                });
+            }
+            tl.set_harmony(HarmonicAnalysis {
+                bass_notes: notes,
+                ..Default::default()
+            });
+            tl
+        };
+
+        let tl_c = make_bass_tl(0);
+        let tl_c2 = make_bass_tl(0);
+        let tl_cs = make_bass_tl(1);
+
+        let (unison_score, unison_conf) = PairwiseCompatibilityEvaluator::evaluate_local_bass_compatibility(
+            &tl_c,
+            &tl_c2,
+            (2.0, 6.0),
+            (0.0, 4.0),
+            EnvelopeKind::EqualPower,
+            16,
+        );
+        let (clash_score, clash_conf) = PairwiseCompatibilityEvaluator::evaluate_local_bass_compatibility(
+            &tl_c,
+            &tl_cs,
+            (2.0, 6.0),
+            (0.0, 4.0),
+            EnvelopeKind::EqualPower,
+            16,
+        );
+
+        assert!(unison_score >= 0.95, "Unison tonal bass should score high, got {unison_score}");
+        assert!(unison_conf >= 0.70, "Measured tonal bass should have strong confidence, got {unison_conf}");
+        assert!(clash_score <= 0.25, "Semitone bass clash should score low, got {clash_score}");
+        assert!(clash_conf >= 0.70, "Measured clashing bass should have strong confidence, got {clash_conf}");
     }
 }

@@ -7,7 +7,9 @@
 //! - `boundaries`: Structural boundary candidates, beat-alignment, and transition confidence.
 
 pub mod boundaries;
+pub mod fingerprints;
 pub mod novelty;
+pub mod repetition;
 pub mod segments;
 pub mod similarity;
 
@@ -15,7 +17,12 @@ pub mod similarity;
 pub mod tests;
 
 pub use boundaries::{StructuralBoundary, StructuralBoundaryDetector, StructuralBoundaryKind};
+pub use fingerprints::{AnalysisResolution, CompactStructuralContext, CoverageInterval, StructuralFingerprint};
 pub use novelty::StructuralNovelty;
+pub use repetition::{
+    IncomingEntryKind, IncomingEntryPoint, IntroImportanceEstimate, RepetitionAnalysis, RepetitionAnalyzer,
+    RepetitionFamily, RepetitionOccurrence, RepetitionSectionKind,
+};
 pub use segments::{SegmentKind, StructuralSegment, StructuralSegmentClassifier};
 pub use similarity::{BeatFeatureVector, BoundedSelfSimilarity};
 
@@ -36,6 +43,10 @@ pub struct StructureAnalysis {
     pub intro_segment: Option<StructuralSegment>,
     /// Inferred final outro segment, if present.
     pub outro_segment: Option<StructuralSegment>,
+    /// Compact bar/2s structural fingerprints covering analyzed regions (Phase 6.3).
+    pub fingerprints: Vec<StructuralFingerprint>,
+    /// Arbitrary-N repetition families, redundancy, unique-content risk & intro importance (Phase 6.3).
+    pub repetition: Option<RepetitionAnalysis>,
     /// Overall structural analysis confidence.
     pub overall_confidence: f32,
 }
@@ -47,6 +58,18 @@ pub struct StructureAnalyzer;
 impl StructureAnalyzer {
     pub fn new() -> Self {
         Self
+    }
+
+    /// Re-run arbitrary-N repetition and intro-importance analysis over a merged multi-window
+    /// `CompactStructuralContext` (e.g., Layer-A full-track scan merged with Layer-B outro window).
+    pub fn update_repetition_from_context(
+        structure: &mut StructureAnalysis,
+        merged_ctx: &CompactStructuralContext,
+        timeline: Option<&FeatureTimeline>,
+        vocals: Option<&VocalAnalysis>,
+    ) {
+        structure.fingerprints = merged_ctx.fingerprints.clone();
+        structure.repetition = Some(RepetitionAnalyzer::analyze(merged_ctx, timeline, vocals));
     }
 
     /// Analyze structural sections, novelty, and boundaries from timeline, rhythm, and vocals.
@@ -102,12 +125,27 @@ impl StructureAnalyzer {
             0.5
         };
 
+        // 7. Extract compact structural fingerprints & arbitrary-N repetition analysis (Phase 6.3)
+        let mut structural_ctx = CompactStructuralContext::extract_from_timeline(
+            timeline,
+            rhythm,
+            vocals,
+            AnalysisResolution::DetailedWindow,
+        );
+        if let Some(existing_ctx) = timeline.structural_context() {
+            structural_ctx.merge_from(existing_ctx);
+        }
+        let repetition = Some(RepetitionAnalyzer::analyze(&structural_ctx, Some(timeline), vocals));
+        let fingerprints = structural_ctx.fingerprints;
+
         StructureAnalysis {
             segments,
             boundaries,
             novelty_curve,
             intro_segment,
             outro_segment,
+            fingerprints,
+            repetition,
             overall_confidence,
         }
     }

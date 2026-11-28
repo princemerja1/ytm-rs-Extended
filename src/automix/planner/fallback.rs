@@ -47,6 +47,8 @@ impl FallbackPlanner {
         let lead_secs = (out_start - cur_out_secs).max(0.05);
         let output_start_frame = context.current_output_frame + (lead_secs * context.sample_rate as f32) as u64;
 
+        let has_evidence = context.outgoing_timeline.is_some() || context.incoming_timeline.is_some();
+
         TransitionPlan {
             plan_id: PlanId(0),
             outgoing_generation: context.outgoing_generation,
@@ -59,7 +61,7 @@ impl FallbackPlanner {
             output_duration_frames: dur_frames,
             duration_secs: actual_dur,
             style,
-            vocal_regime: VocalRegime::InstrumentalToInstrumental,
+            vocal_regime: if has_evidence { VocalRegime::InstrumentalToInstrumental } else { VocalRegime::Ambiguous },
             alignment: AlignmentMetrics::default(),
             advisory_tempo_plan: None,
             envelope,
@@ -69,23 +71,24 @@ impl FallbackPlanner {
                 vocal_score: 0.50,
                 harmonic_score: 0.50,
                 bass_score: 0.50,
-                energy_score: 0.60,
-                loudness_score: 0.70,
+                energy_score: if has_evidence { 0.58 } else { 0.50 },
+                loudness_score: if has_evidence { 0.62 } else { 0.50 },
                 naturalness_score: match style {
                     TransitionStyle::GaplessHandoff => 0.45,
-                    TransitionStyle::ShortSmoothFade => 0.65,
-                    _ => 0.70,
+                    TransitionStyle::ShortSmoothFade => 0.58,
+                    _ => 0.62,
                 },
-                confidence: 0.50,
+                confidence: if has_evidence { 0.30 } else { 0.15 },
                 feasibility_score: 1.00,
                 overall_score: match style {
                     TransitionStyle::GaplessHandoff => 0.45,
-                    TransitionStyle::ShortSmoothFade => 0.58,
-                    _ => 0.60,
+                    TransitionStyle::ShortSmoothFade => 0.54,
+                    _ => 0.56,
                 },
             },
             required_capabilities: ExecutionCapabilities::phase1_5_baseline(),
             status: PlanStatus::Fallback,
+            predicted_overlap: Default::default(),
             rationale: format!("Fallback plan: {}", reason),
         }
     }

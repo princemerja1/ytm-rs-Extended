@@ -157,3 +157,23 @@ Measured after Phase 6.2 DSP upgrades (live production formants, 4×-decimated 1
 | **Profile H (AutoMix Disabled)** | `0.00 ms` CPU, `0.00 KiB` RAM |
 | **Transition Planner (500-plan stress, Release)** | **`513.33 µs/plan`** (`256.66 ms` total, 100% deterministic) |
 | **Process Affinity Simulation (2-core `0x3` / 4-core `0xF`)** | **PASS** (`0.05 s`) |
+
+---
+
+## 8. Phase 6.3 Verified Performance Anchor (Release, `2026-11-29`)
+
+Measured after Phase 6.3 multi-resolution structural fingerprints, arbitrary-N repetition analysis, joint exit/entry planning, and silence-aware overlap evaluation (`LTO=off`, `CGU=32`, `opt-level=3`) — see `docs/automix/PHASE_6_3_BENCHMARKS.md` for full BEFORE (`b06d6e4`) vs AFTER deltas:
+
+| Metric | Phase 6.3 Verified Release Result |
+|---|---|
+| **Profile A (Cat C, 22.05 kHz, hop 256, 0 cont)** | `650.44 ms` (`46.12× RT`, `730.34 KiB/min`) |
+| **Profile B (Cat B, 22.05 kHz, hop 512, 0 cont)** | `470.33 ms` (`63.78× RT`, `376.49 KiB/min`) |
+| **Profile C (Cat B, Sim 4-Core, 4 cont)** | `493.32 ms` (`60.81× RT`, `376.49 KiB/min`) |
+| **Profile D (Cat A, 16 kHz, hop 512, 2 cont)** | `404.34 ms` (`74.20× RT`, `279.63 KiB/min`) |
+| **Profile E (Cat A, 16 MiB max, 0 cont)** | `384.02 ms` (`78.12× RT`, `279.63 KiB/min`) |
+| **Profile F (Cat B, 8 threads contention)** | `603.85 ms` (`49.68× RT`, `376.49 KiB/min`) |
+| **Profile G (Cat A, 16 threads contention)** | `589.36 ms` (`50.90× RT`, `279.63 KiB/min`) |
+| **Profile H (AutoMix Disabled)** | `0.00 ms` CPU, `0.00 KiB` RAM |
+| **Transition Planner (500-plan stress, Release)** | **`1,136.12 µs/plan`** (`568.06 ms` total, 100% deterministic) |
+| **Phase 6.3 500-Cycle Lifecycle & Memory Stress** | **`22.3 ms`** (`400/400` commits, `100` cancels, `0` drop overflows, peak compact `12.1 KiB`, peak timeline `132.8 KiB`) |
+| **Process Affinity Simulation (2-core `0x3` / 4-core `0xF`)** | **PASS** (`0.05 s`) |

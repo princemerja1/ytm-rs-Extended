@@ -175,6 +175,8 @@ fn create_mock_timeline(
         novelty_curve: vec![0.1; 100],
         intro_segment: None,
         outro_segment: None,
+        fingerprints: Vec::new(),
+        repetition: None,
         overall_confidence: 0.90,
     });
 
@@ -683,6 +685,8 @@ fn test_planner_cold_ending_and_silence() {
         novelty_curve: Vec::new(),
         intro_segment: None,
         outro_segment: None,
+        fingerprints: Vec::new(),
+        repetition: None,
         overall_confidence: 0.9,
     });
 

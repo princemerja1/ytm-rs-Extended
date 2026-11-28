@@ -4,10 +4,13 @@
 
 ---
 
-## 1. Test Baseline (Verified — Phase 6.2 Complete)
+## 1. Test Baseline (Verified — Phase 6.3 Complete)
 
-Running `cargo test --locked` on branch `feature/intelligent-automix` executes **789 passing tests, 0 failures, and 48 ignored tests** (692 upstream tests + **13 Phase 1 `automix` tests** + **8 Phase 1.1 resampler/RT safety tests** + **15 Phase 2 analysis tests** + **8 Phase 2.1 edge-case tests** + **14 Phase 3 rhythmic tests** + **9 Phase 4 vocal & structure tests** + **7 Phase 5 harmonic tests** + **9 Phase 6 transition planner tests** + **1 stress test** + **13 Phase 6.2 end-to-end production-pipeline accuracy, timing, vocal, harmonic, early-EOS, Goertzel fidelity, 500-cycle lifecycle & offline preview tests**). `cargo clippy --locked --all-targets -- -D warnings` passes with **0 warnings**.
-The release binary compiles cleanly (`target\release\ytm-rs.exe`, 48.00 MiB).
+Running `cargo test --locked` on branch `feature/intelligent-automix` executes **850 passing tests, 0 failures, and 48 ignored tests** (692 upstream tests + Phase 1–6.2 AutoMix suites + **14 Phase 6.3 independent QA & adversarial regression tests** in `src/automix/phase6_3_tests.rs` + **11 repetition engine tests** + **8 proactive scheduler tests** + **4 structural fingerprint tests** + **9 audible-overlap / harmony compatibility tests** + **4 nonzero decoder / mixer tests** + **8 Phase 6.3 planner tests** + **2 bounded `StreamReader` tests**). `cargo clippy --locked --all-targets -- -D warnings` passes with **0 warnings**.
+
+### Phase 6.3 Independent QA & Adversarial Regression Suite (`src/automix/phase6_3_tests.rs`)
+- `test_6_3_01` – `test_6_3_10`: Proactive early-exit preparation, L1 hold-off & deadline miss, exact Gen 12->13 live-log reproduction, arbitrary-N repetition & unique-content protection, joint exit/entry & intro importance & compatible vocals, silence-aware overlap & per-transition telemetry, Goertzel-verified executable nonzero incoming entry & early exit (`seekable=true/false`), seek priming with 0 underruns, 500-cycle integrated lifecycle/memory stability, and extended `--automix-preview` Section 15.2 round-trip.
+- `test_6_3_11` – `test_6_3_14` + `stream::tests::bounded_stream_reader_exits_promptly_on_windowed_eviction_and_cancel`: Wave 6 adversarial regression locks verifying `REV-01` early-EOS non-deadlock, `REV-05` windowed eviction/cancel exit, `REV-06`/`REV-13` `VerseLike` & 2nd-chorus protection, `REV-11` click-free `FinishRamp`, `REV-12` `active_source_ms` publication before `Committed`, `NEW-01`/`NEW-04` post-commit Track 3 prefetch & `CompactStructuralReady` monotonicity, `NEW-02` coexisting early/outro Layer-B timelines, `REV-14` non-overlapping merge & unknown-duration capping, `REV-16c` honest fallback confidence, and `REV-17` octave BPM folding + `MissedPreparationDeadline`.
 
 ### Phase 6.2 End-to-End Regression & Fidelity Suite (`src/automix/phase6_2_tests.rs`)
 - `test_6_2_01_analysis_source_coverage_and_offset_timestamps`: Verifies absolute `source_offset_secs` preservation across frames, beats, downbeats, chords, and bass notes with zero silent clamping.

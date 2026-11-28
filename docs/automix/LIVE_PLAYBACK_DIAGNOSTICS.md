@@ -1,5 +1,5 @@
 # YTM-RS Extended — Live Playback Diagnostics Reference
-## Phase 6.2: Transition Telemetry, Non-Silent Post-Gain Overlap Counters & Defect Analysis Guide
+## Phase 6.3: Proactive Preparation, Joint Exit/Entry Diagnostics & Isolated Per-Transition Overlap Telemetry
 
 ---
 
@@ -116,3 +116,24 @@ $$\text{Composite Score} = (0.24 \cdot s_{\text{rhythm}} + 0.18 \cdot s_{\text{p
 | **Transition cancelled unexpectedly** | `TransitionCancelled { reason: Seek }` or `QueueMutated` | User clicked progress bar to seek or modified the upcoming playlist | Expected behavior: seeking or queue editing aborts staged Deck B and recovers cleanly. |
 | **Buffer underrun (`ur > 0`)** | `ur=1` in `summary_line` | Network stall or severe CPU contention | Run `monitor-automix-resources.ps1` to check single-core CPU utilization; check network connection. |
 | **Transition duration was only 0.01s** | `style=GaplessHandoff, dur=0.01s` | Buffer starved or abrupt song ending detected | Expected safety behavior: emergency instantaneous cut with $10\text{ ms}$ anti-click micro-ramp. |
+
+---
+
+## 5. Phase 6.3 Structured Log Signatures & Isolated Per-Transition Telemetry
+
+Phase 6.3 eliminates cumulative-vs-per-transition ambiguity and numeric missing-data sentinels (`0.0`, `-1.0`) across all developer diagnostics:
+
+- **Proactive Preparation Markers:**
+  - `[NEXT_TRACK_DISCOVERED]` / `[PREFETCH_READY] after_gen=... epoch=... (bounded reader, limit preserved)`
+  - `[ANALYSIS_SUBMITTED] role=ProactiveIncoming|Outgoing|OutgoingEarlyWindow|Incoming epoch=... deadline=...s`
+  - `[ANALYSIS_LEVEL1_READY]` / `[ANALYSIS_LEVEL2_READY]` / `[ANALYSIS_DEADLINE_MISSED]`
+  - `[STRUCTURAL_COVERAGE] gen=... cov=...% families=... fps=...`
+  - `[INTRO_IMPORTANCE] video_id=... importance=... conf=... lead_silence=...s cands=...`
+- **Nonzero Incoming Cueing Markers:**
+  - `[SECONDARY_SEEK_REQUESTED] gen=... requested_ms=...`
+  - `[SECONDARY_SEEK_ACTUAL] gen=... requested_ms=... actual_ms=...` (or `[SECONDARY_SEEK_TIMEOUT]` followed by clean 0:00 replacement)
+  - `[SECONDARY_PCM_READY] gen=... cued_in_ms=... frames=... dur=...s`
+- **Joint Plan Decision Marker (`[TRANSITION_ARMED Mode C]`):**
+  - Logs `SELECTED_OUTGOING_EXIT`, `SELECTED_INCOMING_ENTRY` + entry kind, `PLANNED_SKIPPED_OUTRO`, `PLANNED_SKIPPED_INTRO`, `PREDICTED_AUDIBLE_OVERLAP`, `FEATURE_CONFIDENCE`, `cov`, `rhythm=[avail=true|false, bpm:unknown|...]` (explicit `"unknown"` / `"none"` when absent), `vocals`, `harm`, `rep=[fam, red, uniq_risk, intro_imp]`, and `PLAN_REPLACEMENT_REASON`.
+- **Isolated Per-Transition Completion Summary (`[TRANSITION_COMPLETED]` & `summary_line`):**
+  - Each transition carries a monotonic `id` (`transition_id`) with isolated counters reset per transition: `ACTUAL_OUTGOING_EXIT`, `ACTUAL_INCOMING_ENTRY`, `ACTUAL_OVERLAP`, `SIMULTANEOUS_PCM_DURATION`, `PRE_GAIN_NON_SILENT_DURATION`, `POST_GAIN_NON_SILENT_DURATION`, and `pre_rms_a / pre_rms_b` alongside post-gain `rms_a / rms_b`.

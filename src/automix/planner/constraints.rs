@@ -61,7 +61,9 @@ impl ConstraintValidator {
             return Err(ConstraintRejection::ZeroOrNegativeDuration);
         }
 
-        if plan.outgoing_start_secs >= plan.outgoing_end_secs
+        if plan.outgoing_start_secs < 0.0
+            || plan.incoming_start_secs < 0.0
+            || plan.outgoing_start_secs >= plan.outgoing_end_secs
             || plan.incoming_start_secs >= plan.incoming_end_secs
         {
             return Err(ConstraintRejection::InvalidTimestamps);
@@ -70,8 +72,21 @@ impl ConstraintValidator {
         let out_dur_secs = context.outgoing_duration_ms as f32 / 1000.0;
         let in_dur_secs = context.incoming_duration_ms as f32 / 1000.0;
 
+        // Nonzero incoming entry points must leave at least 5.0s of incoming track audio remaining
+        if plan.incoming_start_secs > 0.0 && plan.incoming_start_secs >= in_dur_secs - 5.0 {
+            return Err(ConstraintRejection::InvalidTimestamps);
+        }
+
         if plan.outgoing_end_secs > out_dur_secs + 0.10 || plan.incoming_end_secs > in_dur_secs + 0.10 {
             return Err(ConstraintRejection::DurationExceedsSource);
+        }
+
+        // 2b. Preparation deadline enforcement (REV-17b): reject plans already in the past.
+        let cur_out_secs = context.current_outgoing_source_ms as f32 / 1000.0;
+        if plan.output_start_frame < context.current_output_frame
+            || plan.outgoing_end_secs <= cur_out_secs + 0.05
+        {
+            return Err(ConstraintRejection::MissedPreparationDeadline);
         }
 
         // 3. Playback buffer health check: if buffer is starved, only instantaneous GaplessHandoff is allowed

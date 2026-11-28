@@ -13,12 +13,12 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender, bounded};
 
 use super::AudioFormat;
-use super::buffer::PcmProducer;
+use super::buffer::{BufferMeta, PcmProducer};
 use super::diagnostics::AutoMixDiagnostics;
 
 /// Zero-crossings on each side of the Kaiser windowed-sinc resampling filter.
@@ -36,8 +36,12 @@ const DECODE_CHUNK_FRAMES: usize = 512;
 const WRITE_CHUNK_FRAMES: usize = 512;
 /// Threshold at which accumulated history in the resampler buffer is drained (frames).
 const RESAMPLER_DRAIN_FRAMES: usize = 4096;
-/// Backpressure sleep interval when the 3-4 s ring buffer is full.
-const BACKPRESSURE_SLEEP: Duration = Duration::from_millis(4);
+/// Backpressure sleep interval when the 3-4 s ring buffer is full (1 ms so cancel/seek wakes promptly).
+const BACKPRESSURE_SLEEP: Duration = Duration::from_millis(1);
+/// Maximum bounded off-callback discard skip for non-seekable streams (60 s).
+const MAX_DISCARD_SKIP_MS: u64 = 60_000;
+/// Check cancellation every 2048 discarded frames so cancel stays instantaneous.
+const DISCARD_CANCEL_CHECK_FRAMES: u64 = 2048;
 
 /// Modified Bessel function of the first kind, order 0 (`I_0(x)`), for Kaiser window generation.
 fn bessel_i0(x: f64) -> f64 {
@@ -323,8 +327,32 @@ pub struct DecodeJob {
 }
 
 enum WorkerMsg {
-    Decode(DecodeJob),
+    Decode {
+        job: DecodeJob,
+        start_source_ms: u64,
+        actual_start_ms: Option<Arc<AtomicU64>>,
+    },
     Shutdown,
+}
+
+/// Bounded off-callback helper that waits for a newly started decode ring buffer to prime
+/// before handing its consumer to the real-time mixer (prevents seek/start initial underruns).
+///
+/// Polls `meta.occupancy_frames()` (sleeping 1 ms between checks) until occupancy reaches
+/// `min_frames`, or the producer reaches EOS / error / cancellation / closure, or `max_wait`
+/// elapses. Returns the observed occupancy in frames.
+pub fn wait_ring_primed(meta: &BufferMeta, min_frames: usize, max_wait: Duration) -> usize {
+    let deadline = Instant::now() + max_wait;
+    loop {
+        let occ = meta.occupancy_frames();
+        if occ >= min_frames {
+            return occ;
+        }
+        if meta.is_eos() || meta.has_error() || meta.is_cancelled() || meta.is_producer_closed() || Instant::now() >= deadline {
+            return meta.occupancy_frames();
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
 }
 
 /// Bounded, reusable background decoding worker (one per logical deck slot: max 2 threads total).
@@ -341,27 +369,40 @@ impl DecodeWorker {
         let active_gen = Arc::new(AtomicU64::new(0));
         let active_gen_bg = active_gen.clone();
         let diag_bg = diagnostics.clone();
+        let deck_idx = usize::from(name.ends_with("-b"));
         diagnostics.active_workers.fetch_add(1, Ordering::Relaxed);
         diagnostics.workers_shut_down.store(false, Ordering::Release);
 
         let handle = thread::Builder::new()
             .name(name.into())
-            .spawn(move || worker_loop(rx, active_gen_bg, diag_bg))
+            .spawn(move || worker_loop(rx, active_gen_bg, diag_bg, deck_idx))
             .expect("spawn automix decode worker");
 
         Self { tx: Some(tx), handle: Some(handle), active_gen, diagnostics }
     }
 
-    /// Submit a new decode job. Previous jobs on this slot must already have been cancelled
-    /// via their `cancel` flag (and upstream `Shared::cancel()` if network-backed) so the
+    /// Submit a new decode job starting at 0 ms. Previous jobs on this slot must already have been
+    /// cancelled via their `cancel` flag (and upstream `Shared::cancel()` if network-backed) so the
     /// worker exits the old job promptly and picks up the new one.
     pub fn submit(&self, job: DecodeJob) -> Result<(), DecodeJob> {
+        self.submit_at(job, 0, None)
+    }
+
+    /// Submit a new decode job with an optional nonzero entry timestamp (`start_source_ms`).
+    ///
+    /// When `start_source_ms > 0`:
+    /// 1. Attempts `source.try_seek(Duration::from_millis(start_source_ms))` directly.
+    /// 2. If `try_seek` fails and `start_source_ms <= 60_000`, performs bounded off-callback
+    ///    sample-accurate discard before constructing `FormatNormalizer` (zero stale resampler history).
+    /// 3. If `try_seek` fails and `start_source_ms > 60_000`, falls back to 0:00 and records `0` in
+    ///    `actual_start_ms` so the controller never pretends a nonzero entry succeeded when it did not.
+    pub fn submit_at(&self, job: DecodeJob, start_source_ms: u64, actual_start_ms: Option<Arc<AtomicU64>>) -> Result<(), DecodeJob> {
         let Some(tx) = &self.tx else {
             return Err(job);
         };
-        match tx.send(WorkerMsg::Decode(job)) {
+        match tx.send(WorkerMsg::Decode { job, start_source_ms, actual_start_ms }) {
             Ok(()) => Ok(()),
-            Err(crossbeam_channel::SendError(WorkerMsg::Decode(j))) => Err(j),
+            Err(crossbeam_channel::SendError(WorkerMsg::Decode { job, .. })) => Err(job),
             Err(_) => unreachable!(),
         }
     }
@@ -396,14 +437,14 @@ impl Drop for DecodeWorker {
     }
 }
 
-fn worker_loop(rx: Receiver<WorkerMsg>, active_gen: Arc<AtomicU64>, diagnostics: Arc<AutoMixDiagnostics>) {
+fn worker_loop(rx: Receiver<WorkerMsg>, active_gen: Arc<AtomicU64>, diagnostics: Arc<AutoMixDiagnostics>, deck_idx: usize) {
     let mut chunk_buf: Vec<f32> = Vec::with_capacity(WRITE_CHUNK_FRAMES * 2);
     while let Ok(msg) = rx.recv() {
         match msg {
             WorkerMsg::Shutdown => break,
-            WorkerMsg::Decode(job) => {
+            WorkerMsg::Decode { job, start_source_ms, actual_start_ms } => {
                 active_gen.store(job.generation, Ordering::Release);
-                run_decode_job(job, &mut chunk_buf, &diagnostics);
+                run_decode_job(job, start_source_ms, actual_start_ms, &mut chunk_buf, &diagnostics, deck_idx);
                 active_gen.store(0, Ordering::Release);
             }
         }
@@ -414,10 +455,79 @@ fn worker_loop(rx: Receiver<WorkerMsg>, active_gen: Arc<AtomicU64>, diagnostics:
     }
 }
 
-fn run_decode_job(job: DecodeJob, chunk_buf: &mut Vec<f32>, diagnostics: &AutoMixDiagnostics) {
-    let DecodeJob { generation, source, mut producer, target_format, cancel } = job;
+fn run_decode_job(
+    job: DecodeJob,
+    start_source_ms: u64,
+    actual_start_ms: Option<Arc<AtomicU64>>,
+    chunk_buf: &mut Vec<f32>,
+    diagnostics: &AutoMixDiagnostics,
+    deck_idx: usize,
+) {
+    let DecodeJob { generation, mut source, mut producer, target_format, cancel } = job;
     let ch = target_format.channels.max(1) as usize;
     let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if cancel.load(Ordering::Acquire) || producer.is_stopped() {
+            return;
+        }
+
+        if start_source_ms == 0 {
+            if let Some(ref slot) = actual_start_ms {
+                slot.store(0, Ordering::Release);
+            }
+        } else {
+            match source.try_seek(Duration::from_millis(start_source_ms)) {
+                Ok(()) => {
+                    if let Some(ref slot) = actual_start_ms {
+                        slot.store(start_source_ms, Ordering::Release);
+                    }
+                }
+                Err(_) if start_source_ms <= MAX_DISCARD_SKIP_MS => {
+                    let src_rate = source.sample_rate().get().max(1) as u64;
+                    let src_ch = source.channels().get().max(1) as usize;
+                    let target_frames = ((start_source_ms as u128 * src_rate as u128) / 1000) as u64;
+                    let mut discarded_frames = 0u64;
+                    let mut hit_eos = false;
+                    while discarded_frames < target_frames {
+                        if cancel.load(Ordering::Acquire) || producer.is_stopped() {
+                            return;
+                        }
+                        let batch = (target_frames - discarded_frames).min(DISCARD_CANCEL_CHECK_FRAMES);
+                        let mut batch_done = 0u64;
+                        for _ in 0..batch {
+                            let mut frame_ok = true;
+                            for _ in 0..src_ch {
+                                if source.next().is_none() {
+                                    frame_ok = false;
+                                    break;
+                                }
+                            }
+                            if !frame_ok {
+                                hit_eos = true;
+                                break;
+                            }
+                            batch_done += 1;
+                        }
+                        discarded_frames += batch_done;
+                        if hit_eos {
+                            break;
+                        }
+                    }
+                    let achieved_ms = ((discarded_frames as u128 * 1000) / src_rate as u128) as u64;
+                    if let Some(ref slot) = actual_start_ms {
+                        slot.store(achieved_ms, Ordering::Release);
+                    }
+                }
+                Err(_) => {
+                    log::debug!(
+                        "automix: gen {generation} non-seekable entry {start_source_ms}ms exceeds {MAX_DISCARD_SKIP_MS}ms discard limit; falling back to 0ms"
+                    );
+                    if let Some(ref slot) = actual_start_ms {
+                        slot.store(0, Ordering::Release);
+                    }
+                }
+            }
+        }
+
         let mut normalizer = FormatNormalizer::new(source, target_format);
         while !cancel.load(Ordering::Acquire) && !producer.is_stopped() {
             let frames = normalizer.read_normalized_frames(chunk_buf, WRITE_CHUNK_FRAMES);
@@ -451,6 +561,242 @@ fn run_decode_job(job: DecodeJob, chunk_buf: &mut Vec<f32>, diagnostics: &AutoMi
             .unwrap_or_else(|| "decoder panic".to_owned());
         log::warn!("automix: decode worker panic on gen {generation}: {msg}");
         producer.set_error(msg);
-        diagnostics.decks[0].decoder_errors.fetch_add(1, Ordering::Relaxed);
+        diagnostics.decks[deck_idx.min(1)].decoder_errors.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::num::NonZero;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::time::{Duration, Instant};
+
+    use rodio::Source;
+
+    use super::super::AudioFormat;
+    use super::super::buffer::pcm_ring;
+    use super::super::diagnostics::AutoMixDiagnostics;
+    use super::{DecodeJob, DecodeWorker, wait_ring_primed};
+
+    /// Multi-segment synthetic sine source: `freq_a` for `[0..split_secs)`, `freq_b` for `[split_secs..total_secs)`.
+    struct TwoToneSource {
+        samples: Vec<f32>,
+        pos: usize,
+        channels: u16,
+        sample_rate: u32,
+        seekable: bool,
+    }
+
+    impl TwoToneSource {
+        fn new(freq_a: f32, freq_b: f32, split_secs: f32, total_secs: f32, sample_rate: u32, channels: u16, seekable: bool) -> Self {
+            let total_frames = (total_secs * sample_rate as f32).round() as usize;
+            let split_frame = (split_secs * sample_rate as f32).round() as usize;
+            let mut samples = Vec::with_capacity(total_frames * channels as usize);
+            for f in 0..total_frames {
+                let hz = if f < split_frame { freq_a } else { freq_b };
+                let s = (std::f32::consts::TAU * hz * f as f32 / sample_rate as f32).sin() * 0.5;
+                for _ in 0..channels {
+                    samples.push(s);
+                }
+            }
+            Self { samples, pos: 0, channels, sample_rate, seekable }
+        }
+    }
+
+    impl Iterator for TwoToneSource {
+        type Item = f32;
+        fn next(&mut self) -> Option<Self::Item> {
+            let v = self.samples.get(self.pos).copied()?;
+            self.pos += 1;
+            Some(v)
+        }
+    }
+
+    impl Source for TwoToneSource {
+        fn current_span_len(&self) -> Option<usize> {
+            Some(self.samples.len().saturating_sub(self.pos))
+        }
+
+        fn channels(&self) -> rodio::ChannelCount {
+            NonZero::new(self.channels).unwrap()
+        }
+
+        fn sample_rate(&self) -> rodio::SampleRate {
+            NonZero::new(self.sample_rate).unwrap()
+        }
+
+        fn total_duration(&self) -> Option<Duration> {
+            let frames = self.samples.len() / self.channels as usize;
+            Some(Duration::from_secs_f64(frames as f64 / self.sample_rate as f64))
+        }
+
+        fn try_seek(&mut self, pos: Duration) -> Result<(), rodio::source::SeekError> {
+            if !self.seekable {
+                return Err(rodio::source::SeekError::NotSupported { underlying_source: "TwoToneSource" });
+            }
+            let frame = ((pos.as_nanos() * self.sample_rate as u128) / 1_000_000_000) as usize;
+            let sample_idx = (frame * self.channels as usize).min(self.samples.len());
+            self.pos = sample_idx;
+            Ok(())
+        }
+    }
+
+    /// Single-bin DFT magnitude on channel 0 at `target_hz`.
+    fn tone_magnitude(interleaved: &[f32], channels: usize, sample_rate: u32, target_hz: f32) -> f32 {
+        let frames = interleaved.len() / channels;
+        if frames == 0 {
+            return 0.0;
+        }
+        let mut re = 0.0f64;
+        let mut im = 0.0f64;
+        let omega = std::f64::consts::TAU * target_hz as f64 / sample_rate as f64;
+        for f in 0..frames {
+            let s = interleaved[f * channels] as f64;
+            let angle = omega * f as f64;
+            re += s * angle.cos();
+            im -= s * angle.sin();
+        }
+        ((re * re + im * im).sqrt() / frames as f64) as f32
+    }
+
+    #[test]
+    fn submit_at_nonseekable_discards_accurately_to_3000ms_and_outputs_880hz() {
+        let diag = Arc::new(AutoMixDiagnostics::new());
+        let mut worker = DecodeWorker::spawn("test-dec-nonseek", diag);
+        let target_fmt = AudioFormat::new(48_000, 2);
+        let (producer, mut consumer, meta) = pcm_ring(1, target_fmt, 48_000);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let actual_start_ms = Arc::new(AtomicU64::new(u64::MAX));
+
+        // 220 Hz for 0..3s, 880 Hz for 3..6s, non-seekable (forces bounded discard path)
+        let src = TwoToneSource::new(220.0, 880.0, 3.0, 6.0, 48_000, 2, false);
+        let job = DecodeJob { generation: 1, source: Box::new(src), producer, target_format: target_fmt, cancel: cancel.clone() };
+        assert!(worker.submit_at(job, 3_000, Some(actual_start_ms.clone())).is_ok());
+
+        let primed = wait_ring_primed(&meta, 8_192, Duration::from_secs(2));
+        assert!(primed >= 8_192, "expected primed >= 8192 frames, got {primed}");
+        assert_eq!(actual_start_ms.load(Ordering::Acquire), 3_000);
+
+        let mut buf = vec![0.0f32; 8_192 * 2];
+        let got = consumer.read_frames(&mut buf);
+        assert!(got >= 4_096);
+        let pcm = &buf[..got * 2];
+        let mag_220 = tone_magnitude(pcm, 2, 48_000, 220.0);
+        let mag_880 = tone_magnitude(pcm, 2, 48_000, 880.0);
+        assert!(mag_880 > 0.20, "expected strong 880 Hz component after 3000ms skip, got {mag_880}");
+        assert!(mag_220 < 0.01, "expected negligible 220 Hz leakage after 3000ms skip, got {mag_220}");
+
+        cancel.store(true, Ordering::Release);
+        worker.shutdown_and_join();
+    }
+
+    #[test]
+    fn submit_at_nonseekable_resampling_has_zero_stale_history() {
+        let diag = Arc::new(AutoMixDiagnostics::new());
+        let mut worker = DecodeWorker::spawn("test-dec-resample-skip", diag);
+        let target_fmt = AudioFormat::new(48_000, 2);
+        let (producer, mut consumer, meta) = pcm_ring(2, target_fmt, 48_000);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let actual_start_ms = Arc::new(AtomicU64::new(u64::MAX));
+
+        // 44.1 kHz -> 48 kHz resampling; discard MUST occur before FormatNormalizer is constructed.
+        let src = TwoToneSource::new(220.0, 880.0, 3.0, 6.0, 44_100, 2, false);
+        let job = DecodeJob { generation: 2, source: Box::new(src), producer, target_format: target_fmt, cancel: cancel.clone() };
+        assert!(worker.submit_at(job, 3_000, Some(actual_start_ms.clone())).is_ok());
+
+        let primed = wait_ring_primed(&meta, 8_192, Duration::from_secs(2));
+        assert!(primed >= 8_192);
+        assert_eq!(actual_start_ms.load(Ordering::Acquire), 3_000);
+
+        let mut buf = vec![0.0f32; 8_192 * 2];
+        let got = consumer.read_frames(&mut buf);
+        assert!(got >= 4_096);
+        let pcm = &buf[..got * 2];
+        let mag_220 = tone_magnitude(pcm, 2, 48_000, 220.0);
+        let mag_880 = tone_magnitude(pcm, 2, 48_000, 880.0);
+        assert!(mag_880 > 0.20, "expected strong 880 Hz component after resampled 3000ms skip, got {mag_880}");
+        assert!(mag_220 < 0.01, "expected zero stale 220 Hz resampler history, got {mag_220}");
+
+        cancel.store(true, Ordering::Release);
+        worker.shutdown_and_join();
+    }
+
+    #[test]
+    fn submit_at_seekable_seeks_accurately_to_3000ms_and_outputs_880hz() {
+        let diag = Arc::new(AutoMixDiagnostics::new());
+        let mut worker = DecodeWorker::spawn("test-dec-seek", diag);
+        let target_fmt = AudioFormat::new(48_000, 2);
+        let (producer, mut consumer, meta) = pcm_ring(3, target_fmt, 48_000);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let actual_start_ms = Arc::new(AtomicU64::new(u64::MAX));
+
+        let src = TwoToneSource::new(220.0, 880.0, 3.0, 6.0, 48_000, 2, true);
+        let job = DecodeJob { generation: 3, source: Box::new(src), producer, target_format: target_fmt, cancel: cancel.clone() };
+        assert!(worker.submit_at(job, 3_000, Some(actual_start_ms.clone())).is_ok());
+
+        let primed = wait_ring_primed(&meta, 8_192, Duration::from_secs(2));
+        assert!(primed >= 8_192);
+        assert_eq!(actual_start_ms.load(Ordering::Acquire), 3_000);
+
+        let mut buf = vec![0.0f32; 8_192 * 2];
+        let got = consumer.read_frames(&mut buf);
+        assert!(got >= 4_096);
+        let pcm = &buf[..got * 2];
+        let mag_220 = tone_magnitude(pcm, 2, 48_000, 220.0);
+        let mag_880 = tone_magnitude(pcm, 2, 48_000, 880.0);
+        assert!(mag_880 > 0.20, "expected strong 880 Hz component after try_seek(3000ms), got {mag_880}");
+        assert!(mag_220 < 0.01, "expected negligible 220 Hz component after try_seek(3000ms), got {mag_220}");
+
+        cancel.store(true, Ordering::Release);
+        worker.shutdown_and_join();
+    }
+
+    #[test]
+    fn submit_at_nonseekable_over_60s_falls_back_to_0ms_honestly() {
+        let diag = Arc::new(AutoMixDiagnostics::new());
+        let mut worker = DecodeWorker::spawn("test-dec-fallback", diag);
+        let target_fmt = AudioFormat::new(48_000, 2);
+        let (producer, mut consumer, meta) = pcm_ring(4, target_fmt, 48_000);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let actual_start_ms = Arc::new(AtomicU64::new(u64::MAX));
+
+        let src = TwoToneSource::new(220.0, 880.0, 1.0, 2.0, 48_000, 2, false);
+        let job = DecodeJob { generation: 4, source: Box::new(src), producer, target_format: target_fmt, cancel: cancel.clone() };
+        assert!(worker.submit_at(job, 65_000, Some(actual_start_ms.clone())).is_ok());
+
+        let primed = wait_ring_primed(&meta, 4_096, Duration::from_secs(2));
+        assert!(primed >= 4_096);
+        assert_eq!(actual_start_ms.load(Ordering::Acquire), 0, "must honestly report 0ms fallback");
+
+        let mut buf = vec![0.0f32; 4_096 * 2];
+        let got = consumer.read_frames(&mut buf);
+        let mag_220 = tone_magnitude(&buf[..got * 2], 2, 48_000, 220.0);
+        assert!(mag_220 > 0.20, "fallback must play from 0:00 (220 Hz), got {mag_220}");
+
+        cancel.store(true, Ordering::Release);
+        worker.shutdown_and_join();
+    }
+
+    #[test]
+    fn wait_ring_primed_returns_promptly_without_timeout() {
+        let diag = Arc::new(AutoMixDiagnostics::new());
+        let mut worker = DecodeWorker::spawn("test-dec-prime", diag);
+        let target_fmt = AudioFormat::new(48_000, 2);
+        let (producer, _consumer, meta) = pcm_ring(5, target_fmt, 16_384);
+        let cancel = Arc::new(AtomicBool::new(false));
+
+        let src = TwoToneSource::new(440.0, 440.0, 0.5, 1.0, 48_000, 2, true);
+        let job = DecodeJob { generation: 5, source: Box::new(src), producer, target_format: target_fmt, cancel: cancel.clone() };
+        assert!(worker.submit(job).is_ok());
+
+        let t0 = Instant::now();
+        let occ = wait_ring_primed(&meta, 1_024, Duration::from_secs(2));
+        let elapsed = t0.elapsed();
+        assert!(occ >= 1_024, "expected >= 1024 primed frames, got {occ}");
+        assert!(elapsed < Duration::from_millis(500), "wait_ring_primed took too long: {elapsed:?}");
+
+        cancel.store(true, Ordering::Release);
+        worker.shutdown_and_join();
     }
 }

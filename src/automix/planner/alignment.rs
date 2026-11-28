@@ -67,6 +67,9 @@ impl AlignmentEvaluator {
                 bpm_delta: 0.0,
                 meter_compatible: false,
                 rhythm_confidence: 0.0,
+                rhythm_available: false,
+                measured_outgoing_bpm: rhythm_a.map(|r| r.tempo_map.bpm_at(time_a).clamp(40.0, 240.0)),
+                measured_incoming_bpm: rhythm_b.map(|r| r.tempo_map.bpm_at(time_b).clamp(40.0, 240.0)),
             };
         };
 
@@ -143,6 +146,9 @@ impl AlignmentEvaluator {
             bpm_delta,
             meter_compatible,
             rhythm_confidence,
+            rhythm_available: true,
+            measured_outgoing_bpm: Some(bpm_a),
+            measured_incoming_bpm: Some(bpm_b),
         }
     }
 }

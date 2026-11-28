@@ -58,7 +58,7 @@ impl HarmonicCompatibilityScorer {
             }
             _ => LocalHarmonicEvaluation {
                 harmonic_score: 0.55,
-                bass_score: 0.60,
+                bass_score: 0.55,
                 dissonance_risk: 0.25,
                 confidence: 0.0,
                 coverage: 0.0,

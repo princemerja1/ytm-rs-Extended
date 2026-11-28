@@ -72,6 +72,60 @@ pub struct AlignmentMetrics {
     pub meter_compatible: bool,
     /// Combined rhythmic feature confidence covering the overlap window [0.0, 1.0].
     pub rhythm_confidence: f32,
+    /// Explicit availability flag: true ONLY when both outgoing and incoming rhythm were actually measured (Phase 6.3).
+    pub rhythm_available: bool,
+    /// Measured outgoing BPM if available (never 0.0 sentinel; Phase 6.3).
+    pub measured_outgoing_bpm: Option<f32>,
+    /// Measured incoming BPM if available (never 0.0 sentinel; Phase 6.3).
+    pub measured_incoming_bpm: Option<f32>,
+}
+
+/// Predicted audible overlap, energy continuity, and structural sequencing metadata (Phase 6.3).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PredictedOverlapMetrics {
+    /// Mean pre-gain outgoing RMS in dBFS over the proposed overlap window (None if unavailable).
+    pub outgoing_pre_gain_rms_db: Option<f32>,
+    /// Mean pre-gain incoming RMS in dBFS over the proposed overlap window (None if unavailable).
+    pub incoming_pre_gain_rms_db: Option<f32>,
+    /// Estimated seconds of simultaneous non-silent post-gain overlap.
+    pub predicted_post_gain_overlap_secs: f32,
+    /// Estimated energy dip during overlap in dB (negative means dip).
+    pub energy_dip_db: f32,
+    /// Estimated gain buildup during overlap in dB (positive means buildup).
+    pub gain_buildup_db: f32,
+    /// Outgoing audio skipped after `outgoing_end_secs` (seconds before physical duration).
+    pub outgoing_skipped_secs: f32,
+    /// Incoming audio skipped before `incoming_start_secs` (nonzero entry offset).
+    pub incoming_skipped_secs: f32,
+    /// Repetition family identifier if outgoing exit anchors on a repeated section.
+    pub repetition_family_id: Option<u32>,
+    /// Redundancy likelihood of skipped outgoing material [0.0, 1.0].
+    pub redundancy_confidence: f32,
+    /// Risk [0.0, 1.0] of skipping unique or important later outgoing material.
+    pub unique_content_risk: f32,
+    /// Estimated musical importance of incoming introduction [0.0, 1.0].
+    pub intro_importance: f32,
+    /// Selected incoming entry classification.
+    pub incoming_entry_kind: crate::automix::analysis::structure::IncomingEntryKind,
+}
+
+impl Default for PredictedOverlapMetrics {
+    fn default() -> Self {
+        Self {
+            outgoing_pre_gain_rms_db: None,
+            incoming_pre_gain_rms_db: None,
+            predicted_post_gain_overlap_secs: 0.0,
+            energy_dip_db: 0.0,
+            gain_buildup_db: 0.0,
+            outgoing_skipped_secs: 0.0,
+            incoming_skipped_secs: 0.0,
+            repetition_family_id: None,
+            redundancy_confidence: 0.0,
+            unique_content_risk: 0.0,
+            intro_importance: 0.5,
+            incoming_entry_kind: crate::automix::analysis::structure::IncomingEntryKind::TrackStart,
+        }
+    }
 }
 
 /// Detailed score breakdown of a transition candidate.
@@ -159,6 +213,8 @@ pub struct TransitionPlan {
     pub required_capabilities: ExecutionCapabilities,
     /// Current plan lifecycle status.
     pub status: PlanStatus,
+    /// Predicted audible overlap, energy continuity, and structural sequencing metadata (Phase 6.3).
+    pub predicted_overlap: PredictedOverlapMetrics,
     /// Human-readable explanation of why this plan was chosen.
     pub rationale: String,
 }

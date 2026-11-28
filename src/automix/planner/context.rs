@@ -89,13 +89,32 @@ impl TransitionContext {
             && self.incoming_timeline.as_ref().is_some_and(|t| t.availability().harmony)
     }
 
-    /// Calculates overall evidence coverage ratio in [0.0, 1.0].
+    /// Whether outgoing Level 2 musical features (at least rhythm or vocals or harmony) are ready.
+    pub fn is_outgoing_l2_ready(&self) -> bool {
+        self.outgoing_timeline
+            .as_ref()
+            .is_some_and(|t| {
+                let a = t.availability();
+                a.rhythm || a.vocals || a.structure || a.harmony
+            })
+    }
+
+    /// Whether incoming Level 2 musical features are ready.
+    pub fn is_incoming_l2_ready(&self) -> bool {
+        self.incoming_timeline
+            .as_ref()
+            .is_some_and(|t| {
+                let a = t.availability();
+                a.rhythm || a.vocals || a.structure || a.harmony
+            })
+    }
+
+    /// Calculates overall evidence coverage ratio in [0.0, 1.0] across BOTH tracks (fixed denominator = 8).
+    /// Never inflates coverage to 1.00 when `incoming_timeline` is `None` (Phase 6.3 fix D-63-05).
     pub fn overall_evidence_coverage(&self) -> f32 {
-        let mut count = 0.0f32;
         let mut available = 0.0f32;
 
         if let Some(tl) = &self.outgoing_timeline {
-            count += 4.0;
             let a = tl.availability();
             if a.rhythm { available += 1.0; }
             if a.vocals { available += 1.0; }
@@ -104,7 +123,6 @@ impl TransitionContext {
         }
 
         if let Some(tl) = &self.incoming_timeline {
-            count += 4.0;
             let a = tl.availability();
             if a.rhythm { available += 1.0; }
             if a.vocals { available += 1.0; }
@@ -112,10 +130,6 @@ impl TransitionContext {
             if a.harmony { available += 1.0; }
         }
 
-        if count > 0.0 {
-            (available / count).clamp(0.0, 1.0)
-        } else {
-            0.0
-        }
+        (available / 8.0).clamp(0.0, 1.0)
     }
 }

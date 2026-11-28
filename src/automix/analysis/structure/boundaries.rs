@@ -74,6 +74,12 @@ impl StructuralBoundaryDetector {
         vocals: Option<&VocalAnalysis>,
     ) -> Vec<StructuralBoundary> {
         let mut boundaries = Vec::with_capacity(peak_indices.len() + 4);
+        let window_start = vectors.first().map(|v| v.timestamp_secs).unwrap_or(0.0);
+        let total_span_end = vectors
+            .last()
+            .map(|v| v.timestamp_secs + 0.5)
+            .unwrap_or(track_duration_secs);
+        let effective_full_dur = track_duration_secs.max(total_span_end);
 
         for &p_idx in peak_indices {
             if p_idx >= vectors.len() {
@@ -101,7 +107,8 @@ impl StructuralBoundaryDetector {
             let kind = Self::classify_kind(
                 snapped_time,
                 energy_delta,
-                track_duration_secs,
+                window_start,
+                effective_full_dur,
                 vocals,
                 vectors.get(p_idx).map(|v| v.energy).unwrap_or(0.0),
             );
@@ -207,12 +214,13 @@ impl StructuralBoundaryDetector {
     fn classify_kind(
         time: f32,
         energy_delta: f32,
-        duration: f32,
+        window_start: f32,
+        effective_full_dur: f32,
         vocals: Option<&VocalAnalysis>,
         current_energy: f32,
     ) -> StructuralBoundaryKind {
-        // Track intro transition
-        if time < duration * 0.20 {
+        // Track intro transition (only valid when the analyzed window starts near track beginning)
+        if window_start < 5.0 && time < effective_full_dur * 0.20 {
             if let Some(v) = vocals {
                 if let Some(ref entry) = v.first_entry {
                     if (entry.timestamp_secs - time).abs() < 1.0 {
@@ -226,7 +234,7 @@ impl StructuralBoundaryDetector {
         }
 
         // Track outro transition
-        if duration > 10.0 && time > duration * 0.75 {
+        if effective_full_dur > 10.0 && time > effective_full_dur * 0.72 {
             if let Some(v) = vocals {
                 if let Some(ref exit) = v.final_exit {
                     if (exit.timestamp_secs - time).abs() < 1.5 {

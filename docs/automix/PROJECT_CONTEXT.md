@@ -1,7 +1,7 @@
 # YTM-RS Extended — Project Context (`PROJECT_CONTEXT.md`)
 
 > **Audience:** Future coding agents and human engineers starting Phase 7+. Read this file first before modifying any code.  
-> **Last Updated:** 2026-11-28 (**Phase 6.2 Complete & Automated Gates Verified** — Awaiting User Listening Re-Test Before Phase 7).
+> **Last Updated:** 2026-11-29 (**Phase 6.3 Complete & Automated Gates Verified — Agent 11 `GO`** — Awaiting User Listening Evaluation Before Phase 7).
 
 ---
 
@@ -12,8 +12,8 @@
 - **Upstream Reference Repository (`upstream`):** `https://github.com/grapedjuice/ytm-rs.git` (Original project)
 - **Upstream Base Version & Commit SHA:** `v0.4.0` @ `14d62b7f7b85de2ada94d39695bd819c1de299b2` (`2026-11-26 01:19:28 +0100`, *"Play on: where the music plays, this computer or speakers on the network (#333)"*)
 - **Active Local Development Branch:** `feature/intelligent-automix` (branched from `main` @ `14d62b7`)
-- **Current Local Checkpoint Commit:** `feature/intelligent-automix` (*Phase 6.2 real-world musical intelligence accuracy, transition timing, vocal awareness, local harmonic compatibility & planner refinement complete*)
-- **Historical Foundation Checkpoints:** `ffdcfc65281da7cab4082cfcfd2bd7969d8939ff` (Phase 1.1), `93314fe` (Phase 2), `b4bf2b9` (Phase 2.1), `3e2e621` (Phase 3), `febceb8` (Phase 3 verification), `260b01f` / `ce6b261` (Phase 4), `31c056b` (Phase 5), `71062a1` (Phase 6), `6db8ab9` (Phase 6.1), `4364001` (Phase 6.1-B/C).
+- **Current Local Checkpoint Commit:** `feature/intelligent-automix` (*Phase 6.3 proactive repetition-aware sequencing, multi-resolution structural fingerprints, silence-aware audible overlap, executable nonzero incoming entry & early outgoing exit, and adversarial defect hardening complete*)
+- **Historical Foundation Checkpoints:** `ffdcfc65281da7cab4082cfcfd2bd7969d8939ff` (Phase 1.1), `93314fe` (Phase 2), `b4bf2b9` (Phase 2.1), `3e2e621` (Phase 3), `febceb8` (Phase 3 verification), `260b01f` / `ce6b261` (Phase 4), `31c056b` (Phase 5), `71062a1` (Phase 6), `6db8ab9` (Phase 6.1), `4364001` (Phase 6.1-B/C), `b06d6e4` (Phase 6.2).
 - **License:** `GPL-3.0-only` (`Cargo.toml` L5, `LICENSE`). Preserve all upstream copyright/attribution and verify GPL-3.0 compatibility for every new dependency and model weight.
 
 ### Development Policy
@@ -82,7 +82,13 @@
   - **Phase 6.2 Real-World Musical Intelligence Accuracy & Planner Refinement (Implemented & Automated Gates Verified; Awaiting User Re-Test):**
     - Repaired all 7 root-cause defects behind the 5 failed listening criteria on `4364001` (transition timing, vocal entry, vocal exit, beat alignment, harmonic compatibility): enabled live STFT vocal formants in `AnalysisWorker`, bounded `Ambiguous` phrase bridging ($\le 300\text{ ms}$) + sustained `first_main_entry` ($\ge 1.5\text{ s}$), replaced quadratic HFC + unnormalized log flux + truncated ACF lag horizon + steep Gaussian tactus prior, fixed signed circular beat phase & beat-snapped triggers (`out_start = a_beat - b_first_beat`), replaced `[0..240s]` full-start feeder with role-scoped `Incoming`/`Outgoing` 30–60 s windows + `source_offset_secs` + non-clamping `FeatureTimeline`, added 4×-decimated bass FFT (`~5.38 Hz/bin`) + window-scoped envelope-weighted local harmony (85% local / 15% global), removed artificial 3–8 s bias / 1.00 s floor, instituted same-feature-set `reevaluate_plan` + hysteresis (`+0.04`) + active protection, hardened early EOS in `DualDeckMixer`, separated `both_decks_pcm_frames` from true post-gain `both_decks_audible_frames`, and added `--automix-preview` offline real-music WAV/JSON/MD preview harness (`src/automix/preview.rs`).
     - Verified Release throughput: **`43.25×–80.20×` RT**, planner latency **`513.33 µs/plan`**, Release binary `48.00 MiB`, Profile H disabled `0.00 ms` / `0.00 KiB`.
-  - **Test Baseline:** **789 passed, 0 failed, 48 ignored** (`cargo test --locked`), **0 clippy warnings** (`cargo clippy --locked --all-targets -- -D warnings`).
+  - **Phase 6.3 Multi-Agent Structural Intelligence, Proactive Analysis, Adaptive Musical Sequencing & Production Execution (Implemented & Automated Gates Verified; Awaiting User Listening Acceptance):**
+    - Investigated and resolved all 8 live-log observations (`4.1–4.8`) from `automix_ModeC_IntelligentAutoMix_2026-11-28_20-48-44.log` (Gen 12 -> Gen 13) plus all 18 Round-1 adversarial findings (`REV-01`..`REV-18`) and Round-2 regressions (`NEW-01`..`NEW-04`, `NEW-06`).
+    - Added bounded cancellable prefetch analysis (`StreamReader::new_bounded_cancellable`, `bounded_decoder_cancellable`), `AudioCmd::PrefetchReady` wiring (including post-commit Track 1->2->3+ prefetch), and `ProactiveScheduler` (`src/automix/scheduler.rs`) with dynamic plan-aware staging ahead of early exits, dynamic deadlines, L1 hold-off gating, and monotonic `analysis_epoch`.
+    - Added Layer-A multi-resolution `CompactStructuralContext` (`<= 40 KiB`, peak `12.1 KiB`) + arbitrary-N `RepetitionAnalyzer` (`N = 1..12+`, ±1/±2 semitone modulation, climax/verse/future-content protection, incoming `IntroImportanceEstimate`) + coexisting Layer-B `primary_outro_timeline` & `primary_early_timeline` + 3 structural offset bug fixes.
+    - Eliminated missing-data sentinels (`overall_evidence_coverage` fixed denom `8.0`, `window_energy -> Option`, `AlignmentMetrics::rhythm_available`, neutral `0.55` bass fallback), added silence-aware `evaluate_audible_overlap`, isolated per-transition pre/post-gain RT telemetry (`transition_id`, `cur/last_transition_*`, `deck_a/b_pre_gain_rms_milli_db`), click-free mid-transition early-EOS `FinishRamp`, and `active_source_ms` publication prior to `TransitionEvent::Committed`.
+    - Implemented executable nonzero incoming entry (`DecodeWorker::submit_at` seek + bounded `<= 60s` discard, `stage_secondary`, `recue_secondary_to`, OS media position sync at `src/ui/playback.rs:738`), off-callback seek ring priming (`wait_ring_primed`, 0 seek underruns), and extended `--automix-preview` JSON/MD/WAV exports.
+  - **Test Baseline:** **850 passed, 0 failed, 48 ignored** (`cargo test --locked`), **0 clippy warnings** (`cargo clippy --locked --all-targets -- -D warnings`), **Agent 11 Adversarial Verdict: `GO` (0 open P0/P1)**.
 - **Existing Reusable Crates Already in `Cargo.lock`:** `rtrb 0.4.1`, `realfft 3.5.1`, `rustfft 6.4.1`, `crossbeam-channel 0.5.17`, `rodio 0.22.2`, `symphonia 0.5.5`, `rusty-opus 1.0.2`, `tokio 1.53.2`, `windows 0.62.2`.
 - **Do-Not-Touch Auth/Security Files:** `src/vault.rs`, `src/login.rs`, `src/webmusic.rs` (`Session`), `src/ytmapi.rs`, `src/turnstile.rs`, `src/lastfm.rs`, `src/listenbrainz.rs`, `src/transfer/*`, `src/proxy.rs`.
 
@@ -178,3 +184,17 @@
 | `REAL_MUSIC_VALIDATION_HARNESS.md` | Offline `--automix-preview` A/B/C WAV/JSON/MD preview CLI & external MIR corpus license/status review |
 | `PHASE_6_2_BENCHMARKS.md` | BEFORE (`4364001`) vs AFTER (Phase 6.2) Release Profiles A–H, affinity simulation & 500-plan stress latency |
 | `PHASE_6_2_MANUAL_RETEST.md` | Prioritized Phase 6.2 real-world listening re-test guide & 12-criterion user feedback template |
+| `PHASE_6_3_LIVE_LOG_ROOT_CAUSE_AUDIT.md` | Forensic line-by-line audit of `automix_ModeC_..._20-48-44.log` (Gen 12->13, `4.1–4.8`) & defects `D-63-01..D-63-09` |
+| `PHASE_6_3_EXECUTION_STATE.md` | Persistent Phase 6.3 wave/gate & defect-closure ledger |
+| `PHASE_6_3_REQUIREMENTS_TRACEABILITY.md` | Complete traceability matrix mapping `4.1–4.8` & all Phase 6.3 specs to modules & tests |
+| `PHASE_6_3_AGENT_HANDOFFS.md` | Multi-agent roster (real subagent IDs, exclusive file ownership, wave handoffs) |
+| `PHASE_6_3_INDEPENDENT_QA_REPORT.md` | Independent Phase 6.3 QA matrix (`test_6_3_01..test_6_3_14` + stream tests) & scope boundaries |
+| `PHASE_6_3_ADVERSARIAL_REVIEW.md` | Agent 11 3-round adversarial audit (`REV-01..REV-18`, `NEW-01..NEW-06`) & final `GO` verdict |
+| `PHASE_6_3_INTEGRATION_GATES.md` | Wave 0–7 integration gates (`G0`–`G6`) & post-6.3 human acceptance gate |
+| `PROACTIVE_ANALYSIS_AND_PREFETCH_SCHEDULING.md` | Bounded `StreamReader`, `PrefetchReady`, post-commit Track 3 handling & `ProactiveScheduler` |
+| `ANALYSIS_DEADLINE_VALIDATION.md` | Dynamic staging triggers, deadlines, L1 hold-off & constraint enforcement validation |
+| `AUDIBLE_OVERLAP_AND_ENERGY_CONTINUITY.md` | Sentinel elimination, `evaluate_audible_overlap` & isolated per-transition RT telemetry |
+| `STRUCTURAL_FINGERPRINTS_AND_REPETITION_ENGINE.md` | Multi-resolution `CompactStructuralContext`, arbitrary-N repetition families, verse/climax protection & intro importance |
+| `PHASE_6_3_BENCHMARKS.md` | BEFORE (`b06d6e4`) vs AFTER (Phase 6.3) Release Profiles A–H, OS affinity, 500-plan & 500-cycle benchmarks |
+| `PHASE_6_3_MANUAL_LISTENING_GUIDE.md` | Simple non-DSP Phase 6.3 subjective listening checklist & offline preview commands |
+| `PHASE_6_3_REPORT.md` | Complete consolidated Phase 6.3 engineering execution report & Phase 7 hold confirmation |

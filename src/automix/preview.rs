@@ -1,17 +1,18 @@
-//! Developer-only local real-music analysis & offline transition preview harness (Phase 6.2).
+//! Developer-only local real-music analysis & offline transition preview harness (Phase 6.2 / 6.3).
 //!
-//! Reuses the EXACT production `AnalysisWorker::analyze_sync`, `TransitionPlanner`,
-//! `CandidateGenerator`, and `DualDeckMixer` without introducing any future DSP (Phases 7-10).
+//! Reuses the EXACT production `CompactStructuralContext::extract_from_pcm`, `AnalysisWorker::analyze_sync`,
+//! `StructureAnalyzer::update_repetition_from_context`, `TransitionPlanner`, `CandidateGenerator`, and
+//! `DualDeckMixer` without introducing any future DSP (Phases 7-10).
 //!
 //! CLI invocation (developer-only):
 //!   `ytm-rs.exe --automix-preview <outgoing_audio> <incoming_audio> <output_dir>`
 //!
 //! Exports:
-//! - `<output_dir>/analysis_report.json` (structured analysis, candidates, scores, selected plan)
+//! - `<output_dir>/analysis_report.json` (structured analysis, Layer-A/B structural coverage, repetition families, intro importance, joint candidates, Mode C execution telemetry & source-to-output mapping)
 //! - `<output_dir>/analysis_report.md` (human-readable engineering inspection report)
 //! - `<output_dir>/preview_mode_a_original.wav` (gapless sequential handoff)
 //! - `<output_dir>/preview_mode_b_fixed_5s.wav` (fixed 5.0s equal-power crossfade)
-//! - `<output_dir>/preview_mode_c_intelligent_6_2.wav` (selected Phase 6.2 transition plan)
+//! - `<output_dir>/preview_mode_c_intelligent_6_2.wav` (selected intelligent transition plan honoring nonzero entry & early exit)
 
 use std::fs::File;
 use std::io::{BufReader, BufWriter, Read, Write};
@@ -24,10 +25,11 @@ use anyhow::{Context, Result, bail};
 use rodio::Source;
 
 use crate::automix::analysis::budget::{AnalysisDeadline, HardwareCategory};
+use crate::automix::analysis::structure::{CompactStructuralContext, StructureAnalyzer};
 use crate::automix::analysis::timeline::FeatureTimeline;
 use crate::automix::analysis::worker::{AnalysisJob, AnalysisLevel, AnalysisWorker};
 use crate::automix::buffer::pcm_ring;
-use crate::automix::diagnostics::AutoMixDiagnostics;
+use crate::automix::diagnostics::{AutoMixDiagnostics, DiagnosticsSnapshot};
 use crate::automix::mixer::{DualDeckMixer, MixerCmd};
 use crate::automix::planner::candidates::CandidateGenerator;
 use crate::automix::planner::constraints::ConstraintValidator;
@@ -62,6 +64,23 @@ pub struct PreviewSummary {
     pub wav_mode_a: std::path::PathBuf,
     pub wav_mode_b: std::path::PathBuf,
     pub wav_mode_c: std::path::PathBuf,
+}
+
+/// Rendered offline preview PCM plus exact per-transition `DualDeckMixer` telemetry.
+struct RenderedPreview {
+    pcm: Vec<f32>,
+    #[allow(dead_code)]
+    diagnostics: DiagnosticsSnapshot,
+    output_start_frame: u64,
+    output_commit_frame: u64,
+    output_end_frame: u64,
+    actual_overlap_secs: f32,
+    simultaneous_pcm_secs: f32,
+    pre_gain_non_silent_secs: f32,
+    post_gain_non_silent_secs: f32,
+    actual_out_exit_ms: u64,
+    actual_in_entry_ms: u64,
+    clip_out_start_secs: f32,
 }
 
 /// Decode a local WAV, MP3, AAC, or M4A file into interleaved f32 PCM.
@@ -180,20 +199,26 @@ pub fn write_pcm16_wav(path: &Path, samples: &[f32], sample_rate: u32, channels:
     Ok(())
 }
 
-/// Render an offline transition preview using the EXACT production `DualDeckMixer`.
+/// Render an offline transition preview using the EXACT production `DualDeckMixer`,
+/// preserving exact outgoing/incoming source timestamps and per-transition telemetry.
+#[allow(clippy::too_many_arguments)]
 fn render_mixer_preview(
     out_audio: &[f32],
     in_audio: &[f32],
     format: AudioFormat,
+    out_start_source_ms: u64,
+    in_start_source_ms: u64,
+    out_full_duration_ms: u64,
+    in_full_duration_ms: u64,
     start_frame: u64,
     duration_frames: u64,
     envelope: EnvelopeKind,
-) -> Vec<f32> {
+) -> RenderedPreview {
     let ch = format.channels as usize;
     let out_frames = out_audio.len() / ch;
     let in_frames = in_audio.len() / ch;
     let diag = Arc::new(AutoMixDiagnostics::new());
-    let (mut mixer, channels) = DualDeckMixer::new(format, None, diag, false);
+    let (mut mixer, channels) = DualDeckMixer::new(format, None, diag.clone(), false);
 
     let (mut prod_a, cons_a, _) = pcm_ring(1, format, out_frames.max(2048) + 1024);
     let (mut prod_b, cons_b, _) = pcm_ring(2, format, in_frames.max(2048) + 1024);
@@ -203,14 +228,14 @@ fn render_mixer_preview(
     let _ = prod_b.write_frames(in_audio);
     prod_b.mark_eos();
 
-    let out_dur_ms = format.ms_for_frames(out_frames as u64);
-    let in_dur_ms = format.ms_for_frames(in_frames as u64);
+    let out_dur_ms = out_full_duration_ms.max(out_start_source_ms + format.ms_for_frames(out_frames as u64));
+    let in_dur_ms = in_full_duration_ms.max(in_start_source_ms + format.ms_for_frames(in_frames as u64));
 
     let _ = channels.cmd_tx.send(MixerCmd::LoadPrimary {
         generation: 1,
         consumer: cons_a,
         source_format: format,
-        start_source_ms: 0,
+        start_source_ms: out_start_source_ms,
         duration_ms: out_dur_ms,
         norm_gain: 1.0,
     });
@@ -218,14 +243,15 @@ fn render_mixer_preview(
         generation: 2,
         consumer: cons_b,
         source_format: format,
-        start_source_ms: 0,
+        start_source_ms: in_start_source_ms,
         duration_ms: in_dur_ms,
         norm_gain: 1.0,
     });
     let sched = TransitionSchedule::new(1, 2, start_frame, duration_frames.max(1), envelope);
     let _ = channels.cmd_tx.send(MixerCmd::ArmTransition(sched));
 
-    let total_render_frames = (start_frame as usize + in_frames).min(out_frames + in_frames);
+    let min_finish_frames = (sched.end_frame as usize).saturating_add(512);
+    let total_render_frames = (start_frame as usize + in_frames).max(min_finish_frames).min(out_frames + in_frames + 512);
     let mut rendered = Vec::with_capacity(total_render_frames * ch);
     for _ in 0..(total_render_frames * ch) {
         if let Some(s) = mixer.next() {
@@ -234,7 +260,23 @@ fn render_mixer_preview(
             break;
         }
     }
-    rendered
+
+    let snap = diag.snapshot();
+    let sr = format.sample_rate.max(1) as f32;
+    RenderedPreview {
+        pcm: rendered,
+        output_start_frame: snap.transition_start_frame,
+        output_commit_frame: snap.transition_commit_frame,
+        output_end_frame: snap.transition_end_frame,
+        actual_overlap_secs: snap.last_transition_overlap_frames as f32 / sr,
+        simultaneous_pcm_secs: snap.last_transition_both_pcm_frames as f32 / sr,
+        pre_gain_non_silent_secs: snap.last_transition_pre_gain_nonsilent_frames as f32 / sr,
+        post_gain_non_silent_secs: snap.last_transition_post_gain_nonsilent_frames as f32 / sr,
+        actual_out_exit_ms: snap.last_actual_out_exit_ms,
+        actual_in_entry_ms: snap.last_actual_in_entry_ms,
+        clip_out_start_secs: out_start_source_ms as f32 / 1000.0,
+        diagnostics: snap,
+    }
 }
 
 /// Resample/channel-normalize a decoded file to target `AudioFormat` for mixer preview rendering.
@@ -260,7 +302,8 @@ fn normalize_to_format(file: &DecodedFile, target: AudioFormat) -> Vec<f32> {
     out
 }
 
-/// Run the full production analysis, transition planning, diagnostic export, and 3-mode offline preview render.
+/// Run the full production Layer-A + Layer-B analysis, transition planning, 3-mode offline preview render,
+/// and Section 15.2 JSON + Markdown diagnostic export.
 pub fn run_offline_preview(
     outgoing_path: &Path,
     incoming_path: &Path,
@@ -273,7 +316,26 @@ pub fn run_offline_preview(
     let category = HardwareCategory::detect();
     let window_secs = category.analysis_window_secs().1;
 
-    // Slice bounded analysis windows matching live production feeder behavior!
+    // 1. Layer-A compact structural fingerprint extraction across FULL decoded audio BEFORE Layer-B merge!
+    let t_ana = Instant::now();
+    let compact_out = CompactStructuralContext::extract_from_pcm(
+        &out_file.samples,
+        out_file.channels,
+        out_file.sample_rate,
+        0.0,
+        Some(out_file.duration_secs),
+        2.0,
+    );
+    let compact_in = CompactStructuralContext::extract_from_pcm(
+        &in_file.samples,
+        in_file.channels,
+        in_file.sample_rate,
+        0.0,
+        Some(in_file.duration_secs),
+        2.0,
+    );
+
+    // 2. Slice bounded Layer-B detailed analysis windows matching live production feeder behavior
     let out_offset_secs = if out_file.duration_secs > window_secs + 5.0 {
         out_file.duration_secs - window_secs
     } else {
@@ -286,8 +348,7 @@ pub fn run_offline_preview(
         * in_file.channels as usize;
     let in_slice = in_file.samples[..in_end_sample.min(in_file.samples.len())].to_vec();
 
-    let t_ana = Instant::now();
-    let tl_out = AnalysisWorker::analyze_sync(AnalysisJob {
+    let mut tl_out = AnalysisWorker::analyze_sync(AnalysisJob {
         job_id: 1,
         audio_samples: out_slice,
         channels: out_file.channels,
@@ -301,7 +362,7 @@ pub fn run_offline_preview(
     })
     .context("outgoing analysis failed")?;
 
-    let tl_in = AnalysisWorker::analyze_sync(AnalysisJob {
+    let mut tl_in = AnalysisWorker::analyze_sync(AnalysisJob {
         job_id: 2,
         audio_samples: in_slice,
         channels: in_file.channels,
@@ -314,10 +375,27 @@ pub fn run_offline_preview(
         source_duration_secs: Some(in_file.duration_secs),
     })
     .context("incoming analysis failed")?;
+
+    // 3. Merge Layer-A full-track compact structural contexts into Layer-B timelines & refresh repetition/intro analysis
+    tl_out.merge_structural_context(&compact_out);
+    if let Some(merged_out) = tl_out.structural_context().cloned() {
+        let mut st = tl_out.structure().cloned().unwrap_or_default();
+        StructureAnalyzer::update_repetition_from_context(&mut st, &merged_out, Some(&tl_out), tl_out.vocals());
+        tl_out.set_structure(st);
+    }
+
+    tl_in.merge_structural_context(&compact_in);
+    if let Some(merged_in) = tl_in.structural_context().cloned() {
+        let mut st = tl_in.structure().cloned().unwrap_or_default();
+        StructureAnalyzer::update_repetition_from_context(&mut st, &merged_in, Some(&tl_in), tl_in.vocals());
+        tl_in.set_structure(st);
+    }
     let analysis_ms = t_ana.elapsed().as_secs_f64() * 1000.0;
 
-    // Plan transition from ~25s before end of outgoing track
-    let plan_pos_secs = (out_file.duration_secs - 25.0).max(0.0);
+    // 4. Plan transition from ahead of the earliest feasible musical exit (supporting early redundant-chorus exits!)
+    let planner = TransitionPlanner::new();
+    let earliest_exit = planner.earliest_feasible_exit_secs(&tl_out, 0.0, out_file.duration_secs);
+    let plan_pos_secs = (earliest_exit - 12.0).min((out_file.duration_secs - 25.0).max(0.0)).max(0.0);
     let render_format = AudioFormat::new(48_000, 2);
     let ctx = TransitionContext {
         outgoing_generation: 1,
@@ -339,55 +417,137 @@ pub fn run_offline_preview(
     let t_plan = Instant::now();
     let mut all_candidates = CandidateGenerator::generate_candidates(&ctx);
     all_candidates.sort_by(|a, b| b.scores.overall_score.partial_cmp(&a.scores.overall_score).unwrap_or(std::cmp::Ordering::Equal));
-    let planner = TransitionPlanner::new();
     let selected_plan = planner.plan(&ctx);
     let planning_ms = t_plan.elapsed().as_secs_f64() * 1000.0;
 
-    // Build JSON and Markdown reports
-    let report_json_path = out_dir.join("analysis_report.json");
-    let report_md_path = out_dir.join("analysis_report.md");
-
-    let json = build_json_report(outgoing_path, incoming_path, &tl_out, &tl_in, &all_candidates, &selected_plan, &ctx, analysis_ms, planning_ms);
-    std::fs::write(&report_json_path, serde_json::to_string_pretty(&json)?)?;
-
-    let md = build_markdown_report(outgoing_path, incoming_path, &tl_out, &tl_in, &all_candidates, &selected_plan, &ctx, analysis_ms, planning_ms);
-    std::fs::write(&report_md_path, md)?;
-
-    // Render 3 offline transition preview WAVs around the transition excerpt (last 18s of A -> first 18s of B)
+    // 5. Render 3 offline transition preview WAVs through production DualDeckMixer
     let out_norm = normalize_to_format(&out_file, render_format);
     let in_norm = normalize_to_format(&in_file, render_format);
     let ch = render_format.channels as usize;
     let rate = render_format.sample_rate as f32;
+    let out_total_frames = out_norm.len() / ch;
+    let in_total_frames = in_norm.len() / ch;
+    let out_full_dur_ms = (out_file.duration_secs * 1000.0).round() as u64;
+    let in_full_dur_ms = (in_file.duration_secs * 1000.0).round() as u64;
 
-    let clip_a_start_secs = (out_file.duration_secs - 18.0).max(0.0).min(selected_plan.outgoing_start_secs.max(0.0));
-    let clip_a_start_frame = (clip_a_start_secs * rate).round() as usize;
-    let clip_a_end_frame = ((out_file.duration_secs * rate).round() as usize).min(out_norm.len() / ch);
-    let clip_a = &out_norm[(clip_a_start_frame * ch).min(out_norm.len())..(clip_a_end_frame * ch).min(out_norm.len())];
+    // Modes A & B baseline excerpts (last 18s of A -> first 18s of B at 0:00)
+    let clip_ab_start_secs = (out_file.duration_secs - 18.0).max(0.0);
+    let clip_ab_start_frame = ((clip_ab_start_secs * rate).round() as usize).min(out_total_frames);
+    let clip_ab_end_frame = ((out_file.duration_secs * rate).round() as usize).min(out_total_frames);
+    let clip_ab_a = &out_norm[clip_ab_start_frame * ch..clip_ab_end_frame * ch];
+    let clip_ab_a_frames = clip_ab_a.len() / ch;
+    let clip_ab_a_start_ms = (clip_ab_start_secs * 1000.0).round() as u64;
 
-    let clip_b_frames = ((18.0 * rate).round() as usize).min(in_norm.len() / ch);
-    let clip_b = &in_norm[..clip_b_frames * ch];
-    let clip_a_frames = clip_a.len() / ch;
+    let clip_ab_b_frames = ((18.0 * rate).round() as usize).min(in_total_frames);
+    let clip_ab_b = &in_norm[..clip_ab_b_frames * ch];
 
     // Mode A: Original gapless handoff (10ms micro-ramp at end of A)
     let mode_a_dur = (render_format.sample_rate as u64 / 100).max(16);
-    let mode_a_start = (clip_a_frames as u64).saturating_sub(mode_a_dur);
-    let wav_a_pcm = render_mixer_preview(clip_a, clip_b, render_format, mode_a_start, mode_a_dur, EnvelopeKind::Linear);
+    let mode_a_start = (clip_ab_a_frames as u64).saturating_sub(mode_a_dur);
+    let mode_a_res = render_mixer_preview(
+        clip_ab_a,
+        clip_ab_b,
+        render_format,
+        clip_ab_a_start_ms,
+        0,
+        out_full_dur_ms,
+        in_full_dur_ms,
+        mode_a_start,
+        mode_a_dur,
+        EnvelopeKind::Linear,
+    );
     let wav_mode_a = out_dir.join("preview_mode_a_original.wav");
-    write_pcm16_wav(&wav_mode_a, &wav_a_pcm, render_format.sample_rate, render_format.channels)?;
+    write_pcm16_wav(&wav_mode_a, &mode_a_res.pcm, render_format.sample_rate, render_format.channels)?;
 
     // Mode B: Fixed 5-second equal-power crossfade
     let mode_b_dur = (5.0 * rate).round() as u64;
-    let mode_b_start = (clip_a_frames as u64).saturating_sub(mode_b_dur.min(clip_a_frames as u64 / 2));
-    let wav_b_pcm = render_mixer_preview(clip_a, clip_b, render_format, mode_b_start, mode_b_dur.min(clip_a_frames as u64), EnvelopeKind::EqualPower);
+    let mode_b_start = (clip_ab_a_frames as u64).saturating_sub(mode_b_dur.min(clip_ab_a_frames as u64 / 2));
+    let mode_b_res = render_mixer_preview(
+        clip_ab_a,
+        clip_ab_b,
+        render_format,
+        clip_ab_a_start_ms,
+        0,
+        out_full_dur_ms,
+        in_full_dur_ms,
+        mode_b_start,
+        mode_b_dur.min(clip_ab_a_frames as u64),
+        EnvelopeKind::EqualPower,
+    );
     let wav_mode_b = out_dir.join("preview_mode_b_fixed_5s.wav");
-    write_pcm16_wav(&wav_mode_b, &wav_b_pcm, render_format.sample_rate, render_format.channels)?;
+    write_pcm16_wav(&wav_mode_b, &mode_b_res.pcm, render_format.sample_rate, render_format.channels)?;
 
-    // Mode C: Phase 6.2 Intelligent Plan
-    let mode_c_start = (((selected_plan.outgoing_start_secs - clip_a_start_secs).max(0.0)) * rate).round() as u64;
+    // Mode C: Phase 6.2/6.3 Intelligent Plan — HONORS plan.incoming_start_secs (nonzero seek) & plan.outgoing_end_secs (early exit)!
+    let clip_c_a_start_secs = (selected_plan.outgoing_start_secs - 10.0)
+        .max(0.0)
+        .min((out_file.duration_secs - 18.0).max(0.0).min(selected_plan.outgoing_start_secs.max(0.0)));
+    let clip_c_a_start_frame = ((clip_c_a_start_secs * rate).round() as usize).min(out_total_frames);
+    let clip_c_a_end_secs = (selected_plan.outgoing_end_secs + 1.0).min(out_file.duration_secs);
+    let clip_c_a_end_frame = ((clip_c_a_end_secs * rate).round() as usize)
+        .max(clip_c_a_start_frame)
+        .min(out_total_frames);
+    let clip_c_a = &out_norm[clip_c_a_start_frame * ch..clip_c_a_end_frame * ch];
+    let clip_c_a_frames = clip_c_a.len() / ch;
+    let clip_c_a_start_ms = (clip_c_a_start_secs * 1000.0).round() as u64;
+
+    let in_entry_secs = selected_plan
+        .incoming_start_secs
+        .clamp(0.0, (in_file.duration_secs - 0.1).max(0.0));
+    let in_entry_frame = ((in_entry_secs * rate).round() as usize).min(in_total_frames.saturating_sub(1));
+    let in_entry_ms = (in_entry_secs * 1000.0).round() as u64;
+    let clip_c_b_end_frame = (in_entry_frame + (18.0 * rate).round() as usize).min(in_total_frames);
+    let clip_c_b = &in_norm[in_entry_frame * ch..clip_c_b_end_frame * ch];
+
+    let mode_c_start = (((selected_plan.outgoing_start_secs - clip_c_a_start_secs).max(0.0)) * rate).round() as u64;
     let mode_c_dur = ((selected_plan.duration_secs * rate).round() as u64).max(16);
-    let wav_c_pcm = render_mixer_preview(clip_a, clip_b, render_format, mode_c_start.min(clip_a_frames as u64), mode_c_dur, selected_plan.envelope);
+    let mode_c_res = render_mixer_preview(
+        clip_c_a,
+        clip_c_b,
+        render_format,
+        clip_c_a_start_ms,
+        in_entry_ms,
+        out_full_dur_ms,
+        in_full_dur_ms,
+        mode_c_start.min(clip_c_a_frames as u64),
+        mode_c_dur,
+        selected_plan.envelope,
+    );
     let wav_mode_c = out_dir.join("preview_mode_c_intelligent_6_2.wav");
-    write_pcm16_wav(&wav_mode_c, &wav_c_pcm, render_format.sample_rate, render_format.channels)?;
+    write_pcm16_wav(&wav_mode_c, &mode_c_res.pcm, render_format.sample_rate, render_format.channels)?;
+
+    // 6. Export Section 15.2 JSON and Markdown reports with full structural & execution telemetry
+    let report_json_path = out_dir.join("analysis_report.json");
+    let report_md_path = out_dir.join("analysis_report.md");
+
+    let json = build_json_report(
+        outgoing_path,
+        incoming_path,
+        &tl_out,
+        &tl_in,
+        &all_candidates,
+        &selected_plan,
+        &ctx,
+        &mode_c_res,
+        render_format.sample_rate,
+        analysis_ms,
+        planning_ms,
+    );
+    std::fs::write(&report_json_path, serde_json::to_string_pretty(&json)?)?;
+
+    let md = build_markdown_report(
+        outgoing_path,
+        incoming_path,
+        &tl_out,
+        &tl_in,
+        &all_candidates,
+        &selected_plan,
+        &ctx,
+        &mode_c_res,
+        render_format.sample_rate,
+        analysis_ms,
+        planning_ms,
+    );
+    std::fs::write(&report_md_path, md)?;
 
     Ok(PreviewSummary {
         outgoing_duration_secs: out_file.duration_secs,
@@ -402,6 +562,101 @@ pub fn run_offline_preview(
         wav_mode_b,
         wav_mode_c,
     })
+}
+
+fn summarize_structural_coverage_json(tl: &FeatureTimeline) -> serde_json::Value {
+    if let Some(ctx) = tl.structural_context() {
+        serde_json::json!({
+            "ratio": ctx.coverage_ratio,
+            "is_complete_coverage": ctx.is_complete_coverage,
+            "fingerprint_count": ctx.fingerprints.len(),
+            "confidence": ctx.confidence,
+            "source_duration_secs": ctx.source_duration_secs,
+            "memory_bytes": ctx.memory_footprint_bytes(),
+            "intervals": ctx.coverage_intervals.iter().map(|iv| serde_json::json!({
+                "start_secs": iv.start_secs,
+                "end_secs": iv.end_secs,
+                "resolution": format!("{:?}", iv.resolution),
+            })).collect::<Vec<_>>(),
+        })
+    } else {
+        serde_json::json!({
+            "ratio": 0.0,
+            "is_complete_coverage": false,
+            "fingerprint_count": 0,
+            "confidence": 0.0,
+            "source_duration_secs": tl.source_duration_secs(),
+            "memory_bytes": 0,
+            "intervals": [],
+        })
+    }
+}
+
+fn summarize_repetition_families_json(tl: &FeatureTimeline) -> serde_json::Value {
+    let families = tl
+        .structure()
+        .and_then(|s| s.repetition.as_ref())
+        .map(|r| r.families.as_slice())
+        .unwrap_or(&[]);
+
+    serde_json::Value::Array(
+        families
+            .iter()
+            .map(|fam| {
+                serde_json::json!({
+                    "family_id": fam.family_id,
+                    "kind": format!("{:?}", fam.kind),
+                    "occurrence_count": fam.occurrences.len(),
+                    "similarity": fam.average_similarity,
+                    "is_key_modulated": fam.is_key_modulated,
+                    "representative_duration_secs": fam.representative_duration_secs,
+                    "occurrences": fam.occurrences.iter().map(|o| serde_json::json!({
+                        "section_id": o.section_id,
+                        "occurrence_index": o.occurrence_index,
+                        "known_occurrence_count": o.known_occurrence_count,
+                        "start_secs": o.start_secs,
+                        "end_secs": o.end_secs,
+                        "redundancy": o.redundancy_likelihood,
+                        "unique_content_risk": o.future_unique_content_risk,
+                        "musical_importance": o.musical_importance,
+                        "arrangement_lift": o.arrangement_lift,
+                        "is_key_modulated": o.is_key_modulated,
+                    })).collect::<Vec<_>>(),
+                })
+            })
+            .collect(),
+    )
+}
+
+fn summarize_intro_importance_json(tl: &FeatureTimeline) -> serde_json::Value {
+    if let Some(intro) = tl.structure().and_then(|s| s.repetition.as_ref()).map(|r| &r.intro_importance) {
+        serde_json::json!({
+            "leading_silence_secs": intro.leading_silence_secs,
+            "first_meaningful_onset_secs": intro.first_meaningful_onset_secs,
+            "intro_end_secs": intro.intro_end_secs,
+            "importance_score": intro.importance_score,
+            "confidence": intro.confidence,
+            "motif_distinctiveness": intro.motif_distinctiveness,
+            "harmonic_development": intro.harmonic_development,
+            "structural_buildup": intro.structural_buildup,
+            "low_info_redundancy": intro.low_info_redundancy,
+            "recommended_entry_candidates": intro.recommended_entry_candidates.iter().map(|c| serde_json::json!({
+                "timestamp_secs": c.timestamp_secs,
+                "kind": c.kind.as_str(),
+                "preserves_important_intro": c.preserves_important_intro,
+                "confidence": c.confidence,
+            })).collect::<Vec<_>>(),
+        })
+    } else {
+        serde_json::json!({
+            "leading_silence_secs": 0.0,
+            "first_meaningful_onset_secs": 0.0,
+            "intro_end_secs": 0.0,
+            "importance_score": 0.5,
+            "confidence": 0.0,
+            "recommended_entry_candidates": [],
+        })
+    }
 }
 
 fn summarize_timeline_json(tl: &FeatureTimeline) -> serde_json::Value {
@@ -468,6 +723,7 @@ fn summarize_timeline_json(tl: &FeatureTimeline) -> serde_json::Value {
         "source_duration_secs": tl.source_duration_secs(),
         "frame_count": tl.frames().len(),
         "memory_bytes": tl.memory_footprint_bytes(),
+        "structural_coverage": summarize_structural_coverage_json(tl),
         "rhythm": rhythm,
         "vocals": vocals,
         "harmony": harmony,
@@ -484,6 +740,8 @@ fn build_json_report(
     candidates: &[TransitionPlan],
     selected: &TransitionPlan,
     ctx: &TransitionContext,
+    mode_c: &RenderedPreview,
+    render_sample_rate: u32,
     analysis_ms: f64,
     planning_ms: f64,
 ) -> serde_json::Value {
@@ -498,7 +756,9 @@ fn build_json_report(
                 "rejection_reason": rejection,
                 "outgoing_window": [c.outgoing_start_secs, c.outgoing_end_secs],
                 "incoming_window": [c.incoming_start_secs, c.incoming_end_secs],
+                "incoming_entry_kind": c.predicted_overlap.incoming_entry_kind.as_str(),
                 "duration_secs": c.duration_secs,
+                "predicted_audible_overlap_secs": c.predicted_overlap.predicted_post_gain_overlap_secs,
                 "vocal_regime": c.vocal_regime.as_str(),
                 "beat_phase_error_secs": c.alignment.beat_phase_error_secs,
                 "downbeat_error_secs": c.alignment.downbeat_error_secs,
@@ -520,11 +780,90 @@ fn build_json_report(
         })
         .collect();
 
+    let top_joint_candidates: Vec<serde_json::Value> = candidates
+        .iter()
+        .take(5)
+        .enumerate()
+        .map(|(idx, c)| {
+            let rejection = ConstraintValidator::validate(c, ctx).err().map(|e| e.as_str());
+            serde_json::json!({
+                "rank": idx + 1,
+                "style": c.style.as_str(),
+                "executable": c.is_currently_executable(),
+                "rejection_reason": rejection,
+                "outgoing_start_secs": c.outgoing_start_secs,
+                "outgoing_exit_secs": c.outgoing_end_secs,
+                "incoming_entry_secs": c.incoming_start_secs,
+                "incoming_end_secs": c.incoming_end_secs,
+                "incoming_entry_kind": c.predicted_overlap.incoming_entry_kind.as_str(),
+                "duration_secs": c.duration_secs,
+                "predicted_audible_overlap_secs": c.predicted_overlap.predicted_post_gain_overlap_secs,
+                "scores": {
+                    "rhythm": c.scores.rhythm_score,
+                    "phrase": c.scores.phrase_score,
+                    "vocal": c.scores.vocal_score,
+                    "harmonic": c.scores.harmonic_score,
+                    "bass": c.scores.bass_score,
+                    "energy": c.scores.energy_score,
+                    "loudness": c.scores.loudness_score,
+                    "naturalness": c.scores.naturalness_score,
+                    "confidence": c.scores.confidence,
+                    "overall": c.scores.overall_score,
+                },
+            })
+        })
+        .collect();
+
+    let out_dur_secs = ctx.outgoing_duration_ms as f32 / 1000.0;
+    let planned_skipped_outro_secs = (out_dur_secs - selected.outgoing_end_secs).max(0.0);
+    let planned_skipped_intro_secs = selected.incoming_start_secs.max(0.0);
+
+    let sr = render_sample_rate.max(1) as f32;
+    let commit_offset_secs = mode_c.output_commit_frame.saturating_sub(mode_c.output_start_frame) as f32 / sr;
+    let end_offset_secs = mode_c.output_end_frame.saturating_sub(mode_c.output_start_frame) as f32 / sr;
+    let mapped_out_start = mode_c.clip_out_start_secs + (mode_c.output_start_frame as f32 / sr);
+    let mapped_out_commit = mapped_out_start + commit_offset_secs;
+    let mapped_out_end = mapped_out_start + end_offset_secs;
+    let mapped_in_start = mode_c.actual_in_entry_ms as f32 / 1000.0;
+    let mapped_in_commit = mapped_in_start + commit_offset_secs;
+    let mapped_in_end = mapped_in_start + end_offset_secs;
+
+    let source_to_output_mapping = serde_json::json!({
+        "sample_rate": render_sample_rate,
+        "clip_outgoing_start_secs": mode_c.clip_out_start_secs,
+        "output_start_frame": mode_c.output_start_frame,
+        "output_commit_frame": mode_c.output_commit_frame,
+        "output_end_frame": mode_c.output_end_frame,
+        "outgoing_start_secs": mapped_out_start,
+        "outgoing_commit_secs": mapped_out_commit,
+        "outgoing_end_secs": mapped_out_end,
+        "incoming_start_secs": mapped_in_start,
+        "incoming_commit_secs": mapped_in_commit,
+        "incoming_end_secs": mapped_in_end,
+    });
+
     serde_json::json!({
         "outgoing_file": out_path.file_name().and_then(|n| n.to_str()).unwrap_or("outgoing"),
         "incoming_file": in_path.file_name().and_then(|n| n.to_str()).unwrap_or("incoming"),
         "analysis_ms": analysis_ms,
         "planning_ms": planning_ms,
+        "structural_coverage_out": summarize_structural_coverage_json(tl_out),
+        "structural_coverage_in": summarize_structural_coverage_json(tl_in),
+        "repetition_families_out": summarize_repetition_families_json(tl_out),
+        "intro_importance_in": summarize_intro_importance_json(tl_in),
+        "selected_outgoing_exit_secs": selected.outgoing_end_secs,
+        "selected_incoming_entry_secs": selected.incoming_start_secs,
+        "planned_skipped_outro_secs": planned_skipped_outro_secs,
+        "planned_skipped_intro_secs": planned_skipped_intro_secs,
+        "predicted_audible_overlap_secs": selected.predicted_overlap.predicted_post_gain_overlap_secs,
+        "actual_overlap_secs": mode_c.actual_overlap_secs,
+        "simultaneous_pcm_secs": mode_c.simultaneous_pcm_secs,
+        "pre_gain_non_silent_secs": mode_c.pre_gain_non_silent_secs,
+        "post_gain_non_silent_secs": mode_c.post_gain_non_silent_secs,
+        "actual_out_exit_ms": mode_c.actual_out_exit_ms,
+        "actual_in_entry_ms": mode_c.actual_in_entry_ms,
+        "source_to_output_mapping": source_to_output_mapping,
+        "top_joint_candidates": top_joint_candidates,
         "outgoing_analysis": summarize_timeline_json(tl_out),
         "incoming_analysis": summarize_timeline_json(tl_in),
         "candidate_count": candidates.len(),
@@ -534,6 +873,8 @@ fn build_json_report(
             "duration_secs": selected.duration_secs,
             "outgoing_window": [selected.outgoing_start_secs, selected.outgoing_end_secs],
             "incoming_window": [selected.incoming_start_secs, selected.incoming_end_secs],
+            "incoming_entry_kind": selected.predicted_overlap.incoming_entry_kind.as_str(),
+            "predicted_audible_overlap_secs": selected.predicted_overlap.predicted_post_gain_overlap_secs,
             "overall_score": selected.scores.overall_score,
             "confidence": selected.scores.confidence,
             "rationale": selected.rationale,
@@ -550,21 +891,168 @@ fn build_markdown_report(
     candidates: &[TransitionPlan],
     selected: &TransitionPlan,
     ctx: &TransitionContext,
+    mode_c: &RenderedPreview,
+    render_sample_rate: u32,
     analysis_ms: f64,
     planning_ms: f64,
 ) -> String {
-    let mut md = String::with_capacity(2048);
-    md.push_str("# YTM-RS Extended Phase 6.2 — Offline Real-Music Validation Report\n\n");
-    md.push_str(&format!("- **Outgoing:** `{}` (analyzed `{:.2}s .. {:.2}s`)\n", out_path.display(), tl_out.analyzed_start_secs(), tl_out.analyzed_end_secs()));
-    md.push_str(&format!("- **Incoming:** `{}` (analyzed `{:.2}s .. {:.2}s`)\n", in_path.display(), tl_in.analyzed_start_secs(), tl_in.analyzed_end_secs()));
+    let mut md = String::with_capacity(4096);
+    let out_dur_secs = ctx.outgoing_duration_ms as f32 / 1000.0;
+    let planned_skipped_outro_secs = (out_dur_secs - selected.outgoing_end_secs).max(0.0);
+    let planned_skipped_intro_secs = selected.incoming_start_secs.max(0.0);
+
+    md.push_str("# YTM-RS Extended Phase 6.3 — Offline Real-Music Validation Report\n\n");
+    md.push_str(&format!("- **Outgoing:** `{}` (Layer-B analyzed `{:.2}s .. {:.2}s`)\n", out_path.display(), tl_out.analyzed_start_secs(), tl_out.analyzed_end_secs()));
+    md.push_str(&format!("- **Incoming:** `{}` (Layer-B analyzed `{:.2}s .. {:.2}s`)\n", in_path.display(), tl_in.analyzed_start_secs(), tl_in.analyzed_end_secs()));
     md.push_str(&format!("- **Timing:** Analysis `{:.1} ms`, Planning `{:.2} ms`\n\n", analysis_ms, planning_ms));
-    md.push_str("## Selected Plan\n\n```\n");
+
+    // Structural Coverage (Layer A + B)
+    md.push_str("## Structural Coverage (`structural_coverage`)\n\n");
+    if let Some(c) = tl_out.structural_context() {
+        md.push_str(&format!(
+            "- **structural_coverage_out:** ratio=`{:.1}%`, complete=`{}`, fingerprints=`{}`, confidence=`{:.2}`\n",
+            c.coverage_ratio * 100.0,
+            c.is_complete_coverage,
+            c.fingerprints.len(),
+            c.confidence
+        ));
+    } else {
+        md.push_str("- **structural_coverage_out:** unavailable\n");
+    }
+    if let Some(c) = tl_in.structural_context() {
+        md.push_str(&format!(
+            "- **structural_coverage_in:** ratio=`{:.1}%`, complete=`{}`, fingerprints=`{}`, confidence=`{:.2}`\n\n",
+            c.coverage_ratio * 100.0,
+            c.is_complete_coverage,
+            c.fingerprints.len(),
+            c.confidence
+        ));
+    } else {
+        md.push_str("- **structural_coverage_in:** unavailable\n\n");
+    }
+
+    // Repetition Families (Outgoing)
+    md.push_str("## Outgoing Repetition Families (`repetition_families_out`)\n\n");
+    let fams = tl_out
+        .structure()
+        .and_then(|s| s.repetition.as_ref())
+        .map(|r| r.families.as_slice())
+        .unwrap_or(&[]);
+    if fams.is_empty() {
+        md.push_str("- None detected.\n\n");
+    } else {
+        for fam in fams {
+            md.push_str(&format!(
+                "- **Family {}** (`{:?}`): occurrences=`{}`, similarity=`{:.2}`, key_modulated=`{}`\n",
+                fam.family_id,
+                fam.kind,
+                fam.occurrences.len(),
+                fam.average_similarity,
+                fam.is_key_modulated
+            ));
+            for occ in &fam.occurrences {
+                md.push_str(&format!(
+                    "  - Occ #{}/{}: `{:.2}s..{:.2}s` | redundancy=`{:.2}` | unique_content_risk=`{:.2}` | musical_importance=`{:.2}`\n",
+                    occ.occurrence_index,
+                    occ.known_occurrence_count,
+                    occ.start_secs,
+                    occ.end_secs,
+                    occ.redundancy_likelihood,
+                    occ.future_unique_content_risk,
+                    occ.musical_importance
+                ));
+            }
+        }
+        md.push('\n');
+    }
+
+    // Incoming Intro Importance
+    md.push_str("## Incoming Intro Importance (`intro_importance_in`)\n\n");
+    if let Some(intro) = tl_in.structure().and_then(|s| s.repetition.as_ref()).map(|r| &r.intro_importance) {
+        md.push_str(&format!(
+            "- `leading_silence_secs`: `{:.2}s`, `first_meaningful_onset_secs`: `{:.2}s`, `importance_score`: `{:.2}`, `confidence`: `{:.2}`\n",
+            intro.leading_silence_secs,
+            intro.first_meaningful_onset_secs,
+            intro.importance_score,
+            intro.confidence
+        ));
+        md.push_str("- `recommended_entry_candidates`:\n");
+        for cand in &intro.recommended_entry_candidates {
+            md.push_str(&format!(
+                "  - `{:.2}s` (`{}`) preserves_important_intro=`{}` confidence=`{:.2}`\n",
+                cand.timestamp_secs,
+                cand.kind.as_str(),
+                cand.preserves_important_intro,
+                cand.confidence
+            ));
+        }
+        md.push('\n');
+    } else {
+        md.push_str("- Unavailable.\n\n");
+    }
+
+    // Selected Plan & Execution Telemetry
+    md.push_str("## Selected Plan & Mode C Execution Telemetry\n\n");
+    md.push_str(&format!("- `selected_outgoing_exit_secs`: `{:.2}s` (window `{:.2}s..{:.2}s`)\n", selected.outgoing_end_secs, selected.outgoing_start_secs, selected.outgoing_end_secs));
+    md.push_str(&format!("- `selected_incoming_entry_secs`: `{:.2}s` (`{}`)\n", selected.incoming_start_secs, selected.predicted_overlap.incoming_entry_kind.as_str()));
+    md.push_str(&format!("- `planned_skipped_outro_secs`: `{:.2}s`\n", planned_skipped_outro_secs));
+    md.push_str(&format!("- `planned_skipped_intro_secs`: `{:.2}s`\n", planned_skipped_intro_secs));
+    md.push_str(&format!("- `predicted_audible_overlap_secs`: `{:.2}s`\n", selected.predicted_overlap.predicted_post_gain_overlap_secs));
+    md.push_str(&format!("- `actual_overlap_secs`: `{:.2}s`\n", mode_c.actual_overlap_secs));
+    md.push_str(&format!("- `simultaneous_pcm_secs`: `{:.2}s`\n", mode_c.simultaneous_pcm_secs));
+    md.push_str(&format!("- `pre_gain_non_silent_secs`: `{:.2}s`\n", mode_c.pre_gain_non_silent_secs));
+    md.push_str(&format!("- `post_gain_non_silent_secs`: `{:.2}s`\n", mode_c.post_gain_non_silent_secs));
+    md.push_str(&format!("- `actual_out_exit_ms`: `{}` ms\n", mode_c.actual_out_exit_ms));
+    md.push_str(&format!("- `actual_in_entry_ms`: `{}` ms\n\n", mode_c.actual_in_entry_ms));
+
+    // Source-to-output mapping
+    let sr = render_sample_rate.max(1) as f32;
+    let commit_off = mode_c.output_commit_frame.saturating_sub(mode_c.output_start_frame) as f32 / sr;
+    let end_off = mode_c.output_end_frame.saturating_sub(mode_c.output_start_frame) as f32 / sr;
+    let out_start_mapped = mode_c.clip_out_start_secs + (mode_c.output_start_frame as f32 / sr);
+    let in_start_mapped = mode_c.actual_in_entry_ms as f32 / 1000.0;
+    md.push_str("## Source-to-Output Mapping (`source_to_output_mapping`)\n\n");
+    md.push_str(&format!(
+        "- Output frames (`{} Hz`): start=`{}`, commit=`{}`, end=`{}`\n",
+        render_sample_rate, mode_c.output_start_frame, mode_c.output_commit_frame, mode_c.output_end_frame
+    ));
+    md.push_str(&format!(
+        "- Mapped Outgoing source: start=`{:.2}s`, commit=`{:.2}s`, end=`{:.2}s`\n",
+        out_start_mapped,
+        out_start_mapped + commit_off,
+        out_start_mapped + end_off
+    ));
+    md.push_str(&format!(
+        "- Mapped Incoming source: start=`{:.2}s`, commit=`{:.2}s`, end=`{:.2}s`\n\n",
+        in_start_mapped,
+        in_start_mapped + commit_off,
+        in_start_mapped + end_off
+    ));
+
+    md.push_str("### Detailed Plan Inspection\n\n```\n");
     md.push_str(&PlannerDiagnostics::format_inspection(selected));
-    md.push_str("\n```\n\n## Top Candidates\n\n");
+    md.push_str("\n```\n\n## Top Joint Candidates (`top_joint_candidates`)\n\n");
+    for (i, c) in candidates.iter().take(5).enumerate() {
+        let rej = ConstraintValidator::validate(c, ctx).err().map(|e| e.as_str()).unwrap_or("OK");
+        md.push_str(&format!(
+            "{}. [{}] style=`{}` out=`{:.2}s..{:.2}s` in=`{:.2}s..{:.2}s` (`{}`) dur=`{:.2}s` overall=`{:.2}` conf=`{:.2}`\n",
+            i + 1,
+            rej,
+            c.style.as_str(),
+            c.outgoing_start_secs,
+            c.outgoing_end_secs,
+            c.incoming_start_secs,
+            c.incoming_end_secs,
+            c.predicted_overlap.incoming_entry_kind.as_str(),
+            c.duration_secs,
+            c.scores.overall_score,
+            c.scores.confidence
+        ));
+    }
+    md.push_str("\n## Top Candidates (Extended)\n\n");
     for (i, c) in candidates.iter().take(10).enumerate() {
         let rej = ConstraintValidator::validate(c, ctx).err().map(|e| e.as_str()).unwrap_or("OK");
         md.push_str(&format!("{}. [{}] {}\n", i + 1, rej, PlannerDiagnostics::format_summary(c)));
     }
     md
 }
-

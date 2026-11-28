@@ -130,6 +130,10 @@ pub struct FeatureTimeline {
     vocals: Option<VocalAnalysis>,
     structure: Option<StructureAnalysis>,
     harmony: Option<HarmonicAnalysis>,
+    /// Mergeable compact structural fingerprints across analyzed track regions (Phase 6.3).
+    structural_context: Option<crate::automix::analysis::structure::CompactStructuralContext>,
+    /// Monotonic analysis request epoch rejecting stale/duplicate jobs for the same generation (Phase 6.3).
+    analysis_epoch: u64,
     availability: FeatureAvailability,
 }
 
@@ -157,6 +161,8 @@ impl FeatureTimeline {
             vocals: None,
             structure: None,
             harmony: None,
+            structural_context: None,
+            analysis_epoch: 0,
             availability: FeatureAvailability::NONE,
         }
     }
@@ -255,6 +261,30 @@ impl FeatureTimeline {
         self.harmony.as_ref()
     }
 
+    pub fn structural_context(&self) -> Option<&crate::automix::analysis::structure::CompactStructuralContext> {
+        self.structural_context.as_ref()
+    }
+
+    pub fn set_structural_context(&mut self, ctx: crate::automix::analysis::structure::CompactStructuralContext) {
+        self.structural_context = Some(ctx);
+    }
+
+    pub fn merge_structural_context(&mut self, other: &crate::automix::analysis::structure::CompactStructuralContext) {
+        if let Some(ref mut cur) = self.structural_context {
+            cur.merge_from(other);
+        } else {
+            self.structural_context = Some(other.clone());
+        }
+    }
+
+    pub fn analysis_epoch(&self) -> u64 {
+        self.analysis_epoch
+    }
+
+    pub fn set_analysis_epoch(&mut self, epoch: u64) {
+        self.analysis_epoch = epoch;
+    }
+
     pub fn availability(&self) -> FeatureAvailability {
         self.availability
     }
@@ -335,9 +365,13 @@ impl FeatureTimeline {
             s.segments.capacity() * std::mem::size_of::<crate::automix::analysis::structure::StructuralSegment>()
                 + s.boundaries.capacity() * std::mem::size_of::<crate::automix::analysis::structure::StructuralBoundary>()
                 + s.novelty_curve.capacity() * std::mem::size_of::<f32>()
+                + s.fingerprints.capacity() * std::mem::size_of::<crate::automix::analysis::structure::StructuralFingerprint>()
+                + s.repetition.as_ref().map_or(0, |r| r.memory_footprint_bytes())
         } else {
             0
         };
+
+        let ctx_size = self.structural_context.as_ref().map_or(0, |c| c.memory_footprint_bytes());
 
         let harmony_size = if let Some(ref h) = self.harmony {
             h.memory_footprint_bytes()
@@ -345,7 +379,7 @@ impl FeatureTimeline {
             0
         };
 
-        base + rhythm_size + vocal_size + structure_size + harmony_size
+        base + rhythm_size + vocal_size + structure_size + ctx_size + harmony_size
     }
 
     /// Memory footprint per minute of audio in bytes.

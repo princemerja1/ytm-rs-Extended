@@ -52,6 +52,16 @@ struct CancelRamp {
     len: u32,
 }
 
+/// Active click-free finish ramp when Deck A hits early EOS mid-transition so Deck B ramps
+/// smoothly from its current envelope gain to 1.0 without single-sample step discontinuities (REV-11).
+#[derive(Clone, Copy, Debug)]
+struct FinishRamp {
+    from_a: f32,
+    from_b: f32,
+    pos: u32,
+    len: u32,
+}
+
 /// Commands sent from the non-RT `AutoMixController` to `DualDeckMixer`.
 pub enum MixerCmd {
     /// Load a primary track immediately onto the active deck (Deck A slot).
@@ -155,8 +165,18 @@ pub struct DualDeckMixer {
     transition_committed: bool,
     /// Actual frames rendered during the currently active overlap (for honest telemetry).
     active_overlap_frames: u64,
+    /// Per-transition isolated Phase 6.3 telemetry accumulators (RT-only, zero-alloc).
+    active_transition_id: u64,
+    active_out_pcm_frames: u64,
+    active_in_pcm_frames: u64,
+    active_both_pcm_frames: u64,
+    active_pre_gain_nonsilent_frames: u64,
+    active_post_gain_nonsilent_frames: u64,
+    active_in_entry_ms: u64,
     /// Click-free cancel ramp active when cancelling mid-overlap before retiring `secondary`.
     cancel_ramp: Option<CancelRamp>,
+    /// Click-free finish ramp active when Deck A hits early EOS mid-transition.
+    finish_ramp: Option<FinishRamp>,
     cancel_ramp_len: u32,
     /// Master gain (smoothed per frame to prevent zipper noise).
     master_vol: f32,
@@ -224,7 +244,15 @@ impl DualDeckMixer {
             transition_started: false,
             transition_committed: false,
             active_overlap_frames: 0,
+            active_transition_id: 0,
+            active_out_pcm_frames: 0,
+            active_in_pcm_frames: 0,
+            active_both_pcm_frames: 0,
+            active_pre_gain_nonsilent_frames: 0,
+            active_post_gain_nonsilent_frames: 0,
+            active_in_entry_ms: 0,
             cancel_ramp: None,
+            finish_ramp: None,
             cancel_ramp_len,
             master_vol: 1.0,
             target_vol: 1.0,
@@ -337,6 +365,23 @@ impl DualDeckMixer {
         }
     }
 
+    #[inline]
+    fn reset_active_transition_counters(&mut self) {
+        self.active_overlap_frames = 0;
+        self.active_transition_id = 0;
+        self.active_out_pcm_frames = 0;
+        self.active_in_pcm_frames = 0;
+        self.active_both_pcm_frames = 0;
+        self.active_pre_gain_nonsilent_frames = 0;
+        self.active_post_gain_nonsilent_frames = 0;
+        self.active_in_entry_ms = 0;
+        self.diagnostics.cur_transition_out_pcm_frames.store(0, Ordering::Relaxed);
+        self.diagnostics.cur_transition_in_pcm_frames.store(0, Ordering::Relaxed);
+        self.diagnostics.cur_transition_both_pcm_frames.store(0, Ordering::Relaxed);
+        self.diagnostics.cur_transition_pre_gain_nonsilent_frames.store(0, Ordering::Relaxed);
+        self.diagnostics.cur_transition_post_gain_nonsilent_frames.store(0, Ordering::Relaxed);
+    }
+
     /// Drain pending control commands non-blockingly at block boundaries.
     fn drain_commands(&mut self) {
         while let Ok(cmd) = self.cmd_rx.try_recv() {
@@ -357,6 +402,8 @@ impl DualDeckMixer {
                     self.retire_consumer(prev_b);
                     self.transition_started = false;
                     self.transition_committed = false;
+                    self.finish_ramp = None;
+                    self.reset_active_transition_counters();
                     self.diagnostics.set_state(DiagState::SingleDeck);
                 }
                 MixerCmd::LoadSecondary { generation, consumer, source_format, start_source_ms, duration_ms, norm_gain } => {
@@ -365,6 +412,7 @@ impl DualDeckMixer {
                     self.schedule = None;
                     self.transition_started = false;
                     self.transition_committed = false;
+                    self.finish_ramp = None;
                     self.diagnostics.set_state(DiagState::Ready);
                 }
                 MixerCmd::ArmTransition(sched) => {
@@ -375,7 +423,8 @@ impl DualDeckMixer {
                         self.schedule = Some(sched);
                         self.transition_started = false;
                         self.transition_committed = false;
-                        self.active_overlap_frames = 0;
+                        self.finish_ramp = None;
+                        self.reset_active_transition_counters();
                         self.diagnostics.transition_start_frame.store(sched.start_frame, Ordering::Relaxed);
                         self.diagnostics.transition_commit_frame.store(sched.commit_frame, Ordering::Relaxed);
                         self.diagnostics.transition_end_frame.store(sched.end_frame, Ordering::Relaxed);
@@ -403,6 +452,8 @@ impl DualDeckMixer {
                     self.retire_consumer(b);
                     self.transition_started = false;
                     self.transition_committed = false;
+                    self.finish_ramp = None;
+                    self.reset_active_transition_counters();
                     self.diagnostics.set_state(DiagState::Idle);
                 }
                 MixerCmd::SetVolume(v) => {
@@ -441,6 +492,7 @@ impl DualDeckMixer {
     }
 
     fn cancel_secondary_internal(&mut self, reason: CancelReason) {
+        self.finish_ramp = None;
         let out_gen = self.primary.generation;
         let in_gen = self.secondary.generation;
         let was_overlapping = self.transition_started && self.secondary.is_loaded() && self.secondary.deck_gain > 0.001;
@@ -457,6 +509,7 @@ impl DualDeckMixer {
             });
             self.transition_started = false;
             self.transition_committed = false;
+            self.reset_active_transition_counters();
             self.primary.state = DiagDeckState::Playing;
             self.secondary.state = DiagDeckState::FadingOut;
             self.diagnostics.set_state(DiagState::SingleDeck);
@@ -466,6 +519,7 @@ impl DualDeckMixer {
             self.retire_consumer(prev_b);
             self.transition_started = false;
             self.transition_committed = false;
+            self.reset_active_transition_counters();
             if self.primary.is_loaded() {
                 self.primary.deck_gain = 1.0;
                 self.primary.state = DiagDeckState::Playing;
@@ -488,6 +542,17 @@ impl DualDeckMixer {
     /// Rotate secondary deck into primary slot on transition completion without touching
     /// the output device or master DSP chain.
     fn rotate_decks(&mut self, completed_sched: TransitionSchedule, frame: u64) {
+        // Capture outgoing deck's final exit position BEFORE clearing `self.primary`.
+        let actual_out_exit_ms = self.primary.source_position_ms();
+        let executed_frames = self.active_overlap_frames;
+        let tr_id = self.active_transition_id;
+        let out_pcm = self.active_out_pcm_frames;
+        let in_pcm = self.active_in_pcm_frames;
+        let both_pcm = self.active_both_pcm_frames;
+        let pre_ns = self.active_pre_gain_nonsilent_frames;
+        let post_ns = self.active_post_gain_nonsilent_frames;
+        let actual_in_entry_ms = self.active_in_entry_ms;
+
         let old_primary_consumer = self.primary.clear();
         self.retire_consumer(old_primary_consumer);
 
@@ -500,11 +565,21 @@ impl DualDeckMixer {
         self.schedule = None;
         self.transition_started = false;
         self.transition_committed = false;
-        let executed_frames = self.active_overlap_frames;
-        self.active_overlap_frames = 0;
+        self.finish_ramp = None;
+        self.reset_active_transition_counters();
 
         self.diagnostics.transitions_completed.fetch_add(1, Ordering::Relaxed);
         self.diagnostics.last_transition_overlap_frames.store(executed_frames, Ordering::Relaxed);
+        self.diagnostics.last_transition_id.store(tr_id, Ordering::Relaxed);
+        self.diagnostics.last_transition_out_gen.store(completed_sched.out_generation, Ordering::Relaxed);
+        self.diagnostics.last_transition_in_gen.store(completed_sched.in_generation, Ordering::Relaxed);
+        self.diagnostics.last_transition_out_pcm_frames.store(out_pcm, Ordering::Relaxed);
+        self.diagnostics.last_transition_in_pcm_frames.store(in_pcm, Ordering::Relaxed);
+        self.diagnostics.last_transition_both_pcm_frames.store(both_pcm, Ordering::Relaxed);
+        self.diagnostics.last_transition_pre_gain_nonsilent_frames.store(pre_ns, Ordering::Relaxed);
+        self.diagnostics.last_transition_post_gain_nonsilent_frames.store(post_ns, Ordering::Relaxed);
+        self.diagnostics.last_actual_out_exit_ms.store(actual_out_exit_ms, Ordering::Relaxed);
+        self.diagnostics.last_actual_in_entry_ms.store(actual_in_entry_ms, Ordering::Relaxed);
         self.diagnostics.set_state(DiagState::SingleDeck);
         self.emit(MixerEvent::Transition(TransitionEvent::Completed {
             out_generation: completed_sched.out_generation,
@@ -560,6 +635,8 @@ impl DualDeckMixer {
         let mut f_cursor = 0usize;
         let mut pcm_overlap_frames = 0usize;
         let mut nonsilent_overlap_frames = 0usize;
+        let mut sum_sq_pre_a = 0.0f32;
+        let mut sum_sq_pre_b = 0.0f32;
         let mut sum_sq_a = 0.0f32;
         let mut sum_sq_b = 0.0f32;
         let mut sum_sq_mix = 0.0f32;
@@ -573,10 +650,16 @@ impl DualDeckMixer {
                         && !self.secondary.has_error()
                         && !self.secondary.is_cancelled()
                         && (self.secondary.available_frames() >= min_ready_frames
-                            || (self.secondary.available_frames() > 0 && self.secondary.consumer.as_ref().is_some_and(|c| c.meta().is_eos())));
+                            || (self.secondary.available_frames() > 0
+                                && (self.primary.eos_signaled
+                                    || self.secondary.consumer.as_ref().is_some_and(|c| c.meta().is_eos()))));
                     if b_ready {
                         self.transition_started = true;
-                        self.active_overlap_frames = 0;
+                        self.finish_ramp = None;
+                        self.reset_active_transition_counters();
+                        let tr_id = self.diagnostics.transition_id.fetch_add(1, Ordering::Relaxed) + 1;
+                        self.active_transition_id = tr_id;
+                        self.active_in_entry_ms = self.secondary.source_position_ms();
                         self.primary.state = DiagDeckState::FadingOut;
                         self.secondary.state = DiagDeckState::FadingIn;
                         self.diagnostics.transitions_started.fetch_add(1, Ordering::Relaxed);
@@ -589,6 +672,15 @@ impl DualDeckMixer {
                     } else {
                         let reason = if self.secondary.has_error() { CancelReason::DeckBError } else { CancelReason::DeckBNotReady };
                         self.cancel_secondary_internal(reason);
+                        // REV-01: If Deck A is already exhausted (e.g., early EOS raced with Deck B
+                        // readiness), finish Deck A immediately so playback never freezes in silence.
+                        if self.primary.is_loaded() && self.primary.is_exhausted() {
+                            let gen_done = self.primary.generation;
+                            self.primary.eos_signaled = true;
+                            let c = self.primary.clear();
+                            self.retire_consumer(c);
+                            self.emit(MixerEvent::DeckFinished { generation: gen_done, output_frame: cur_frame });
+                        }
                     }
                 }
 
@@ -598,6 +690,11 @@ impl DualDeckMixer {
                     && cur_frame >= sched.commit_frame
                 {
                     self.transition_committed = true;
+                    // REV-12: Publish Deck B's source position BEFORE emitting Committed so the
+                    // control thread and OS media controls never observe stale outgoing timestamps.
+                    let s_ms = self.secondary.source_position_ms();
+                    self.clock_telemetry.secondary_source_ms.store(s_ms, Ordering::Release);
+                    self.clock_telemetry.active_source_ms.store(s_ms, Ordering::Release);
                     self.diagnostics.transitions_committed.fetch_add(1, Ordering::Relaxed);
                     self.diagnostics.set_state(DiagState::Committed);
                     self.emit(MixerEvent::Transition(TransitionEvent::Committed {
@@ -613,6 +710,9 @@ impl DualDeckMixer {
                 {
                     if !self.transition_committed {
                         self.transition_committed = true;
+                        let s_ms = self.secondary.source_position_ms();
+                        self.clock_telemetry.secondary_source_ms.store(s_ms, Ordering::Release);
+                        self.clock_telemetry.active_source_ms.store(s_ms, Ordering::Release);
                         self.diagnostics.transitions_committed.fetch_add(1, Ordering::Relaxed);
                         self.emit(MixerEvent::Transition(TransitionEvent::Committed {
                             out_generation: sched.out_generation,
@@ -720,6 +820,7 @@ impl DualDeckMixer {
                                 self.diagnostics.transition_start_frame.store(sched.start_frame, Ordering::Relaxed);
                                 self.diagnostics.transition_commit_frame.store(sched.commit_frame, Ordering::Relaxed);
                                 self.diagnostics.transition_end_frame.store(sched.end_frame, Ordering::Relaxed);
+                                self.diagnostics.scheduled_overlap_frames.store(sched.duration_frames(), Ordering::Relaxed);
                                 if got_a == 0 {
                                     // Trigger handoff immediately on this exact frame with zero silent gap!
                                     continue;
@@ -727,16 +828,25 @@ impl DualDeckMixer {
                                 // Mix only the remaining `got_a` outgoing frames, then trigger on next iteration
                                 eff_span = got_a;
                             } else {
-                                // Early EOS mid-transition: Deck A ran out of PCM before `sched.end_frame`.
-                                // Ramp Deck B smoothly to unity gain within <= 20ms instead of staying attenuated over silence!
+                                // REV-11: Early EOS mid-transition: Deck A ran out of PCM before `sched.end_frame`.
+                                // Ramp Deck B smoothly from its CURRENT `deck_gain` to unity gain over <= 20ms
+                                // using `FinishRamp` (zero single-sample gain discontinuity / click!).
                                 let handoff_frame = cur_frame + got_a as u64;
                                 let quick_finish = ((self.format.sample_rate as u64) / 50).max(16);
                                 let new_end = sched.end_frame.min(handoff_frame + quick_finish).max(handoff_frame + 1);
+                                let ramp_len = new_end.saturating_sub(cur_frame).max(1) as u32;
+                                self.finish_ramp = Some(FinishRamp {
+                                    from_a: self.primary.deck_gain,
+                                    from_b: self.secondary.deck_gain,
+                                    pos: 0,
+                                    len: ramp_len,
+                                });
                                 sched.end_frame = new_end;
                                 sched.commit_frame = sched.commit_frame.min(new_end);
                                 self.schedule = Some(sched);
                                 self.diagnostics.transition_commit_frame.store(sched.commit_frame, Ordering::Relaxed);
                                 self.diagnostics.transition_end_frame.store(sched.end_frame, Ordering::Relaxed);
+                                self.diagnostics.scheduled_overlap_frames.store(sched.duration_frames(), Ordering::Relaxed);
                             }
                         } else {
                             let c = self.primary.clear();
@@ -795,6 +905,12 @@ impl DualDeckMixer {
                     let ga = ramp.from_a + (1.0 - ramp.from_a) * t;
                     let gb = ramp.from_b * (1.0 - t);
                     (ga, gb)
+                } else if let Some(ramp) = &mut self.finish_ramp {
+                    let t = ((ramp.pos as f32 + 1.0) / ramp.len.max(1) as f32).min(1.0);
+                    ramp.pos = ramp.pos.saturating_add(1);
+                    let ga = ramp.from_a * (1.0 - t);
+                    let gb = ramp.from_b + (1.0 - ramp.from_b) * t;
+                    (ga, gb)
                 } else {
                     match active_sched {
                         Some(sched) => sched.envelope.gains(sched.progress_at(frame_idx)),
@@ -837,15 +953,18 @@ impl DualDeckMixer {
                 let g_b = if pull_b { self.secondary.deck_gain * norm_b * rec_b } else { 0.0 };
                 let master = self.master_vol * self.pause_gain;
 
-                if pull_b && a_has_audio && b_has_audio && g_a > 0.001 && g_b > 0.001 {
-                    pcm_overlap_frames += 1;
-                }
-
+                let mut peak_pre_a = 0.0f32;
+                let mut peak_pre_b = 0.0f32;
                 let mut peak_post_a = 0.0f32;
                 let mut peak_post_b = 0.0f32;
                 for c in 0..ch {
                     let sa = if a_has_audio { self.buf_a[base + c] } else { 0.0 };
                     let sb = if b_has_audio { self.buf_b[base + c] } else { 0.0 };
+                    peak_pre_a = peak_pre_a.max(sa.abs());
+                    peak_pre_b = peak_pre_b.max(sb.abs());
+                    sum_sq_pre_a += sa * sa;
+                    sum_sq_pre_b += sb * sb;
+
                     let post_a = g_a * sa;
                     let post_b = g_b * sb;
                     peak_post_a = peak_post_a.max(post_a.abs());
@@ -861,9 +980,34 @@ impl DualDeckMixer {
                     sum_sq_mix += s * s;
                 }
 
-                // True non-silent contribution check: BOTH decks must contribute > -60 dBFS (0.001) post-gain signal
-                if pull_b && peak_post_a > 1e-3 && peak_post_b > 1e-3 {
-                    nonsilent_overlap_frames += 1;
+                // True non-silent contribution check & Phase 6.3 per-transition isolated overlap counters.
+                // REV-18c: Gate both cumulative and per-transition overlap counters on an active schedule
+                // so cancelled ramps never pollute audible overlap telemetry.
+                if pull_b && active_sched.is_some() {
+                    let both_pcm = a_has_audio && b_has_audio && g_a > 0.001 && g_b > 0.001;
+                    let pre_nonsilent = peak_pre_a > 1e-3 && peak_pre_b > 1e-3;
+                    let post_nonsilent = peak_post_a > 1e-3 && peak_post_b > 1e-3;
+                    if both_pcm {
+                        pcm_overlap_frames += 1;
+                    }
+                    if post_nonsilent {
+                        nonsilent_overlap_frames += 1;
+                    }
+                    if a_has_audio {
+                        self.active_out_pcm_frames += 1;
+                    }
+                    if b_has_audio {
+                        self.active_in_pcm_frames += 1;
+                    }
+                    if both_pcm {
+                        self.active_both_pcm_frames += 1;
+                    }
+                    if pre_nonsilent {
+                        self.active_pre_gain_nonsilent_frames += 1;
+                    }
+                    if post_nonsilent {
+                        self.active_post_gain_nonsilent_frames += 1;
+                    }
                 }
 
                 if self.pause_gain > 0.0 || self.pause_target > 0.0 {
@@ -889,9 +1033,14 @@ impl DualDeckMixer {
             f_cursor += eff_span;
         }
 
-        let rms_a = (sum_sq_a / total_samples.max(1) as f32).sqrt();
-        let rms_b = (sum_sq_b / total_samples.max(1) as f32).sqrt();
-        let rms_mix = (sum_sq_mix / total_samples.max(1) as f32).sqrt();
+        let denom = total_samples.max(1) as f32;
+        let rms_pre_a = (sum_sq_pre_a / denom).sqrt();
+        let rms_pre_b = (sum_sq_pre_b / denom).sqrt();
+        let rms_a = (sum_sq_a / denom).sqrt();
+        let rms_b = (sum_sq_b / denom).sqrt();
+        let rms_mix = (sum_sq_mix / denom).sqrt();
+        let db_pre_a = if rms_pre_a > 1e-5 { (20.0 * rms_pre_a.log10() * 1000.0) as i32 } else { -96000 };
+        let db_pre_b = if rms_pre_b > 1e-5 { (20.0 * rms_pre_b.log10() * 1000.0) as i32 } else { -96000 };
         let db_a = if rms_a > 1e-5 { (20.0 * rms_a.log10() * 1000.0) as i32 } else { -96000 };
         let db_b = if rms_b > 1e-5 { (20.0 * rms_b.log10() * 1000.0) as i32 } else { -96000 };
         let db_mix = if rms_mix > 1e-5 { (20.0 * rms_mix.log10() * 1000.0) as i32 } else { -96000 };
@@ -904,6 +1053,13 @@ impl DualDeckMixer {
         if nonsilent_overlap_frames > 0 {
             self.diagnostics.both_decks_audible_frames.fetch_add(nonsilent_overlap_frames as u64, Ordering::Relaxed);
         }
+        self.diagnostics.cur_transition_out_pcm_frames.store(self.active_out_pcm_frames, Ordering::Relaxed);
+        self.diagnostics.cur_transition_in_pcm_frames.store(self.active_in_pcm_frames, Ordering::Relaxed);
+        self.diagnostics.cur_transition_both_pcm_frames.store(self.active_both_pcm_frames, Ordering::Relaxed);
+        self.diagnostics.cur_transition_pre_gain_nonsilent_frames.store(self.active_pre_gain_nonsilent_frames, Ordering::Relaxed);
+        self.diagnostics.cur_transition_post_gain_nonsilent_frames.store(self.active_post_gain_nonsilent_frames, Ordering::Relaxed);
+        self.diagnostics.deck_a_pre_gain_rms_milli_db.store(db_pre_a, Ordering::Relaxed);
+        self.diagnostics.deck_b_pre_gain_rms_milli_db.store(db_pre_b, Ordering::Relaxed);
         self.diagnostics.deck_a_rms_milli_db.store(db_a, Ordering::Relaxed);
         self.diagnostics.deck_b_rms_milli_db.store(db_b, Ordering::Relaxed);
         self.diagnostics.mixed_rms_milli_db.store(db_mix, Ordering::Relaxed);
@@ -987,5 +1143,179 @@ impl rodio::Source for DualDeckMixer {
 
     fn total_duration(&self) -> Option<Duration> {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::super::buffer::pcm_ring;
+    use super::super::diagnostics::AutoMixDiagnostics;
+    use super::super::{AudioFormat, EnvelopeKind, TransitionSchedule};
+    use super::{DualDeckMixer, MIXER_BLOCK_FRAMES, MixerCmd};
+
+    fn make_const_ring(generation: u64, fmt: AudioFormat, frames: usize, amp: f32, mark_eos: bool) -> super::super::buffer::PcmConsumer {
+        let (mut prod, cons, _meta) = pcm_ring(generation, fmt, frames.max(512) + 256);
+        let buf = vec![amp; frames * fmt.channels as usize];
+        let mut off = 0usize;
+        while off < frames {
+            let w = prod.write_frames(&buf[off * fmt.channels as usize..]);
+            assert!(w > 0);
+            off += w;
+        }
+        if mark_eos {
+            prod.mark_eos();
+        }
+        cons
+    }
+
+    #[test]
+    fn phase63_per_transition_telemetry_and_pre_gain_rms_are_isolated_and_accurate() {
+        let fmt = AudioFormat::new(48_000, 2);
+        let diag = Arc::new(AutoMixDiagnostics::new());
+        let (mut mixer, ch) = DualDeckMixer::new(fmt, None, diag.clone(), false);
+
+        // Load primary (gen 1, start=1000ms) and secondary (gen 2, start=3000ms) with 0.5 constant signal (~-6.02 dBFS pre-gain).
+        let c1 = make_const_ring(1, fmt, 16_000, 0.5, false);
+        let c2 = make_const_ring(2, fmt, 16_000, 0.5, false);
+        ch.cmd_tx
+            .send(MixerCmd::LoadPrimary {
+                generation: 1,
+                consumer: c1,
+                source_format: fmt,
+                start_source_ms: 1_000,
+                duration_ms: 10_000,
+                norm_gain: 1.0,
+            })
+            .unwrap();
+        ch.cmd_tx
+            .send(MixerCmd::LoadSecondary {
+                generation: 2,
+                consumer: c2,
+                source_format: fmt,
+                start_source_ms: 3_000,
+                duration_ms: 10_000,
+                norm_gain: 1.0,
+            })
+            .unwrap();
+        // Arm Transition 1: start=512, dur=2048 frames (end=2560)
+        let sched1 = TransitionSchedule::new(1, 2, 512, 2_048, EnvelopeKind::EqualPower);
+        ch.cmd_tx.send(MixerCmd::ArmTransition(sched1)).unwrap();
+
+        // Render 4 blocks (1024 frames): 512 pre-overlap + 512 in-overlap.
+        for _ in 0..4 {
+            mixer.render_block();
+        }
+        let mid = diag.snapshot();
+        assert_eq!(mid.transition_id, 1);
+        assert_eq!(diag.cur_transition_out_pcm_frames.load(std::sync::atomic::Ordering::Relaxed), 512);
+        assert_eq!(diag.cur_transition_in_pcm_frames.load(std::sync::atomic::Ordering::Relaxed), 512);
+        // EqualPower sin(pi/2 * k/2048): k=0 (0.0) and k=1 (0.000767) are <= 0.001; k=2..512 (510 frames) are > 0.001.
+        assert_eq!(mid.cur_transition_both_pcm_frames, 510);
+        assert_eq!(mid.cur_transition_pre_gain_nonsilent_frames, 512);
+        assert!(mid.cur_transition_post_gain_nonsilent_frames >= 500);
+        // Pre-gain RMS of both decks should be ~-6.02 dBFS while post-gain Deck B is attenuated (earlier in fade-in).
+        assert!((mid.deck_a_pre_gain_rms_db - (-6.02)).abs() < 0.2, "pre_a={}", mid.deck_a_pre_gain_rms_db);
+        assert!((mid.deck_b_pre_gain_rms_db - (-6.02)).abs() < 0.2, "pre_b={}", mid.deck_b_pre_gain_rms_db);
+        assert!(mid.deck_b_rms_db < mid.deck_b_pre_gain_rms_db - 2.0, "post_b={} should be lower than pre_b={}", mid.deck_b_rms_db, mid.deck_b_pre_gain_rms_db);
+
+        // Finish Transition 1 (render past frame 2560).
+        for _ in 0..8 {
+            mixer.render_block();
+        }
+        let after1 = diag.snapshot();
+        assert_eq!(after1.transitions_completed, 1);
+        assert_eq!(after1.last_transition_id, 1);
+        assert_eq!(after1.last_transition_out_gen, 1);
+        assert_eq!(after1.last_transition_in_gen, 2);
+        assert_eq!(after1.last_transition_overlap_frames, 2_048);
+        assert_eq!(after1.last_transition_out_pcm_frames, 2_048);
+        assert_eq!(after1.last_transition_in_pcm_frames, 2_048);
+        assert!(after1.last_transition_both_pcm_frames >= 2_040);
+        assert_eq!(after1.last_transition_pre_gain_nonsilent_frames, 2_048);
+        assert!(after1.last_transition_post_gain_nonsilent_frames >= 2_030);
+        assert_eq!(after1.last_actual_in_entry_ms, 3_000);
+        // Outgoing deck started at 1000ms and consumed 2560 frames (~53ms) before rotation.
+        assert_eq!(after1.last_actual_out_exit_ms, 1_000 + fmt.ms_for_frames(2_560));
+        // Current transition counters reset cleanly after rotation.
+        assert_eq!(after1.cur_transition_both_pcm_frames, 0);
+
+        // Now run Transition 2 (gen 2 -> gen 3, start_source_ms=5000ms) with a SHORTER 1024-frame overlap to verify isolation!
+        let c3 = make_const_ring(3, fmt, 16_000, 0.5, false);
+        ch.cmd_tx
+            .send(MixerCmd::LoadSecondary {
+                generation: 3,
+                consumer: c3,
+                source_format: fmt,
+                start_source_ms: 5_000,
+                duration_ms: 10_000,
+                norm_gain: 1.0,
+            })
+            .unwrap();
+        let cur = mixer.rendered_frames();
+        let sched2 = TransitionSchedule::new(2, 3, cur + MIXER_BLOCK_FRAMES as u64, 1_024, EnvelopeKind::EqualPower);
+        ch.cmd_tx.send(MixerCmd::ArmTransition(sched2)).unwrap();
+        for _ in 0..8 {
+            mixer.render_block();
+        }
+        let after2 = diag.snapshot();
+        assert_eq!(after2.transitions_completed, 2);
+        assert_eq!(after2.transition_id, 2);
+        assert_eq!(after2.last_transition_id, 2);
+        assert_eq!(after2.last_transition_out_gen, 2);
+        assert_eq!(after2.last_transition_in_gen, 3);
+        assert_eq!(after2.last_transition_overlap_frames, 1_024);
+        assert_eq!(after2.last_transition_out_pcm_frames, 1_024);
+        assert_eq!(after2.last_transition_in_pcm_frames, 1_024);
+        assert_eq!(after2.last_actual_in_entry_ms, 5_000);
+        // Cumulative counters must sum BOTH transitions while per-transition counters stay isolated to Transition 2!
+        assert!(after2.both_decks_pcm_frames >= after1.both_decks_pcm_frames + 1_015);
+        assert!(after2.last_transition_both_pcm_frames <= 1_024);
+    }
+
+    #[test]
+    fn early_eos_shortening_updates_scheduled_overlap_frames() {
+        let fmt = AudioFormat::new(48_000, 2);
+        let diag = Arc::new(AutoMixDiagnostics::new());
+        let (mut mixer, ch) = DualDeckMixer::new(fmt, None, diag.clone(), false);
+
+        // Primary has only 1024 frames total (marks EOS), while schedule asks for a 4800-frame overlap starting at 512.
+        let c1 = make_const_ring(10, fmt, 1_024, 0.5, true);
+        let c2 = make_const_ring(11, fmt, 16_000, 0.5, false);
+        ch.cmd_tx
+            .send(MixerCmd::LoadPrimary {
+                generation: 10,
+                consumer: c1,
+                source_format: fmt,
+                start_source_ms: 0,
+                duration_ms: 5_000,
+                norm_gain: 1.0,
+            })
+            .unwrap();
+        ch.cmd_tx
+            .send(MixerCmd::LoadSecondary {
+                generation: 11,
+                consumer: c2,
+                source_format: fmt,
+                start_source_ms: 0,
+                duration_ms: 10_000,
+                norm_gain: 1.0,
+            })
+            .unwrap();
+        let sched = TransitionSchedule::new(10, 11, 512, 4_800, EnvelopeKind::EqualPower);
+        ch.cmd_tx.send(MixerCmd::ArmTransition(sched)).unwrap();
+
+        for _ in 0..12 {
+            mixer.render_block();
+        }
+        let snap = diag.snapshot();
+        assert_eq!(snap.transitions_completed, 1);
+        assert!(
+            snap.scheduled_overlap_frames < 4_800,
+            "scheduled_overlap_frames should reflect early-EOS shortening, got {}",
+            snap.scheduled_overlap_frames
+        );
+        assert_eq!(snap.scheduled_overlap_frames, snap.last_transition_overlap_frames);
     }
 }

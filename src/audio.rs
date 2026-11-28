@@ -31,6 +31,9 @@ pub enum AudioCmd {
     QueueNext { after: u64, generation: u64, tempo: Box<tempo::Tempo<TrackDecoder>>, song_ms: Arc<AtomicU64>, shared: Arc<Shared>, fallback_duration_ms: u64 },
     /// Experimental Phase 1 dual-deck: stage next track's raw decoder onto background Deck B worker.
     StageDualDeck { after: u64, generation: u64, decoder: TrackDecoder, shared: Arc<Shared>, fallback_duration_ms: u64 },
+    /// Phase 6.3 proactive preparation: prefetched next track stream is available for bounded analysis
+    /// without staging a secondary decoder or lifting the prefetch block cap.
+    PrefetchReady { after: u64, video_id: String, shared: Arc<Shared>, duration_ms: u64 },
     /// Drop any queued gapless next track that hasn't started yet (queue/settings changed).
     ClearNext,
     /// Internal: the queued gapless track `generation` just started pulling samples.
@@ -1637,11 +1640,23 @@ fn run(
                     s.cancel();
                 }
             }
+            Ok(AudioCmd::PrefetchReady { after, video_id, shared: s, duration_ms }) => {
+                if dual_active
+                    && after == current
+                    && current != 0
+                    && !status.stop_at_end.load(Ordering::Relaxed)
+                    && !s.feed
+                    && let Some(ctrl) = &mut automix
+                {
+                    ctrl.on_prefetch_ready(after, video_id, s, duration_ms);
+                }
+            }
             Ok(AudioCmd::ClearNext) => {
                 if clear_queued(&mut queued, &mut prepare_sent, false) {
                     log::debug!("audio: cleared queued gapless track");
                 }
                 if dual_active && let Some(ctrl) = &mut automix {
+                    ctrl.clear_proactive_prefetch();
                     ctrl.cancel_secondary(crate::automix::CancelReason::QueueMutated);
                 }
             }
@@ -2163,7 +2178,7 @@ fn run(
             ctrl.on_speed_changed(status.speed());
             let pos = Duration::from_millis(ctrl.active_source_ms());
             status.set_position(pos.as_millis() as u64);
-            // Stage Deck B earlier than gapless so background decode fills the SPSC buffer before overlap.
+            // Stage Deck B dynamically ahead of earliest feasible musical exit (or default stage lead).
             if !prepare_sent
                 && ctrl.secondary_generation() == 0
                 && status.crossfade_ms.load(Ordering::Relaxed) == 0
@@ -2172,7 +2187,7 @@ fn run(
                 && (status.speed() - 1.0).abs() < 1e-4
                 && let Some(d) = length
                 && d > Duration::from_secs(6)
-                && pos + ctrl.config().stage_before().min(d / 2) >= d
+                && ctrl.should_stage_secondary(pos, d)
                 && shared.as_ref().is_some_and(|s| s.error().is_none() && !s.feed)
             {
                 prepare_sent = true;

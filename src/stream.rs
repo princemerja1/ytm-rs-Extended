@@ -710,6 +710,7 @@ pub async fn download_behind(http: reqwest::Client, media: Media, ua: String, sh
         }
     }
     shared.done.send_replace(true);
+    shared.ready.notify_all();
 }
 
 fn is_forbidden(e: &anyhow::Error) -> bool {
@@ -815,6 +816,14 @@ pub struct StreamReader {
     id: u64,
     /// The block this reader last read.
     block: usize,
+    /// When true, this reader is bounded to the existing prefetch budget for
+    /// background analysis: it never increments `inner.readers`, never lifts
+    /// `inner.limit`, never modifies `inner.want`/`inner.wants`, and never
+    /// cancels `shared` when dropped.
+    analysis_only: bool,
+    /// Optional cooperative cancellation flag for bounded analysis readers so
+    /// background feeders exit promptly instead of waiting on `ready`.
+    cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
 }
 
 impl StreamReader {
@@ -828,12 +837,27 @@ impl StreamReader {
             inner.wants.push((id, 0));
         }
         shared.changed.notify_waiters();
-        Self { shared, pos: 0, id, block: 0 }
+        Self { shared, pos: 0, id, block: 0, analysis_only: false, cancel: None }
+    }
+
+    /// Open a read-only bounded reader for background analysis without lifting
+    /// `inner.limit`, modifying `want`/`wants`, or taking reader ownership
+    /// (dropping it never triggers `inner.cancelled = true`).
+    pub fn new_bounded(shared: Arc<Shared>) -> Self {
+        Self { shared, pos: 0, id: u64::MAX, block: 0, analysis_only: true, cancel: None }
+    }
+
+    /// Bounded analysis reader with cooperative cancellation token (REV-05).
+    pub fn new_bounded_cancellable(shared: Arc<Shared>, cancel: Arc<std::sync::atomic::AtomicBool>) -> Self {
+        Self { shared, pos: 0, id: u64::MAX, block: 0, analysis_only: true, cancel: Some(cancel) }
     }
 }
 
 impl Drop for StreamReader {
     fn drop(&mut self) {
+        if self.analysis_only {
+            return;
+        }
         let mut inner = self.shared.inner.lock().unwrap();
         inner.readers -= 1;
         inner.wants.retain(|&(id, _)| id != self.id);
@@ -849,19 +873,33 @@ impl StreamReader {
     /// Block `idx`, once it's here; an error if the download failed or stopped first.
     pub fn block_at(&mut self, idx: usize) -> io::Result<Bytes> {
         let mut inner = self.shared.inner.lock().unwrap();
-        inner.want = idx;
-        if idx != self.block {
-            self.block = idx;
-            if let Some(w) = inner.wants.iter_mut().find(|(id, _)| *id == self.id) {
-                w.1 = idx;
-            }
-            if inner.windowed {
-                self.shared.changed.notify_waiters();
+        if !self.analysis_only {
+            inner.want = idx;
+            if idx != self.block {
+                self.block = idx;
+                if let Some(w) = inner.wants.iter_mut().find(|(id, _)| *id == self.id) {
+                    w.1 = idx;
+                }
+                if inner.windowed {
+                    self.shared.changed.notify_waiters();
+                }
             }
         }
         loop {
-            if let Some(b) = &inner.blocks[idx] {
+            if let Some(Some(b)) = inner.blocks.get(idx) {
                 return Ok(b.clone());
+            }
+            if self.analysis_only && self.cancel.as_ref().is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed)) {
+                return Err(io::Error::new(io::ErrorKind::Interrupted, "bounded analysis cancelled"));
+            }
+            if self.analysis_only && idx >= inner.limit {
+                return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "bounded prefetch limit reached"));
+            }
+            if self.analysis_only && inner.windowed && !inner.in_window(idx) {
+                return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "bounded block outside active window"));
+            }
+            if idx >= inner.blocks.len() {
+                return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "block index out of range"));
             }
             if let Some(e) = &inner.error {
                 return Err(io::Error::other(e.clone()));
@@ -869,7 +907,15 @@ impl StreamReader {
             if inner.cancelled {
                 return Err(io::Error::other("download cancelled"));
             }
-            inner = self.shared.ready.wait(inner).unwrap();
+            if self.analysis_only && *self.shared.done.borrow() {
+                return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "bounded stream completed"));
+            }
+            if self.analysis_only {
+                let (guard, _) = self.shared.ready.wait_timeout(inner, Duration::from_millis(50)).unwrap();
+                inner = guard;
+            } else {
+                inner = self.shared.ready.wait(inner).unwrap();
+            }
         }
     }
 }
@@ -930,6 +976,44 @@ pub fn decoder(shared: Arc<Shared>, seekable: bool) -> anyhow::Result<TrackDecod
     // trims both ends to exact sample boundaries.
     let elst = if feed { None } else { reader.block_at(0).ok().and_then(|b| parse_mp4_elst(&b)) };
     let builder = rodio::Decoder::builder().with_data(reader).with_byte_len(size).with_seekable(seekable || feed);
+    let builder = if feed { builder.with_coarse_seek(true).with_gapless(false) } else { builder.with_mime_type("audio/mp4").with_hint("m4a") };
+    let dec = builder.build()?;
+    Ok(TrackDecoder::Aac(Mp4Trim::new(dec, elst)))
+}
+
+/// Open a bounded analysis-only decoder over `shared`. Uses `StreamReader::new_bounded`
+/// so opening or dropping the decoder never lifts the prefetch block budget, never mutates
+/// worker priority (`want`/`wants`), and never cancels `shared`. AAC streams are always
+/// opened non-seekable so Symphonia never blocks waiting for full-file fragment indexing.
+#[allow(dead_code)]
+pub fn bounded_decoder(shared: Arc<Shared>) -> anyhow::Result<TrackDecoder> {
+    bounded_decoder_inner(shared, None)
+}
+
+/// Cancellable variant of [`bounded_decoder`] used by AutoMix background analysis feeders (REV-05).
+#[allow(dead_code)]
+pub fn bounded_decoder_cancellable(shared: Arc<Shared>, cancel: Arc<std::sync::atomic::AtomicBool>) -> anyhow::Result<TrackDecoder> {
+    bounded_decoder_inner(shared, Some(cancel))
+}
+
+fn bounded_decoder_inner(shared: Arc<Shared>, cancel: Option<Arc<std::sync::atomic::AtomicBool>>) -> anyhow::Result<TrackDecoder> {
+    let make_reader = |s: Arc<Shared>| match &cancel {
+        Some(c) => StreamReader::new_bounded_cancellable(s, c.clone()),
+        None => StreamReader::new_bounded(s),
+    };
+    if let Some(starts) = shared.segments.clone() {
+        let duration_ms = shared.duration_ms;
+        return Ok(TrackDecoder::Hls(Box::new(crate::hls::HlsSource::new(make_reader(shared), starts, duration_ms)?)));
+    }
+    let size = shared.total;
+    if shared.opus {
+        let duration_ms = shared.duration_ms;
+        return Ok(TrackDecoder::Opus(Box::new(crate::opus::OpusSource::new(make_reader(shared), size, duration_ms)?)));
+    }
+    let feed = shared.feed;
+    let mut reader = make_reader(shared);
+    let elst = if feed { None } else { reader.block_at(0).ok().and_then(|b| parse_mp4_elst(&b)) };
+    let builder = rodio::Decoder::builder().with_data(reader).with_byte_len(size).with_seekable(false);
     let builder = if feed { builder.with_coarse_seek(true).with_gapless(false) } else { builder.with_mime_type("audio/mp4").with_hint("m4a") };
     let dec = builder.build()?;
     Ok(TrackDecoder::Aac(Mp4Trim::new(dec, elst)))
@@ -1516,6 +1600,104 @@ mod tests {
         let trimmed: Vec<f32> = super::Mp4Trim::new(src, Some(parsed)).collect();
         assert_eq!(trimmed.len(), 100 * 2);
         assert!(trimmed.iter().all(|&s| s == 1.0));
+    }
+
+    #[test]
+    fn bounded_reader_preserves_prefetch_limit_and_does_not_cancel_on_drop() {
+        // 11 blocks (~2.6 MiB, 200 s track), opened head-only so initial limit == HEAD_BLOCKS (2).
+        let shared = super::Shared::new(super::FIRST + 10 * super::BLOCK, 200_000, None, false, true);
+        let limit_before = shared.set_prefetch_window_secs(20);
+        assert!((super::HEAD_BLOCKS..11).contains(&limit_before), "expected bounded prefetch limit, got {limit_before}");
+
+        // Populate blocks inside the prefetch budget.
+        for i in 0..limit_before {
+            shared.test_put_block(i, b"prefetched");
+        }
+
+        let mut reader = super::StreamReader::new_bounded(shared.clone());
+
+        // Opening a bounded reader must NOT lift `limit`, increment `readers`, or touch `wants`.
+        {
+            let inner = shared.inner.lock().unwrap();
+            assert_eq!(inner.limit, limit_before);
+            assert_eq!(inner.readers, 0);
+            assert_eq!(inner.want, 0);
+            assert!(inner.wants.is_empty());
+            assert!(!inner.cancelled);
+        }
+
+        // Reading inside the budget succeeds without modifying `want`/`wants`.
+        assert_eq!(reader.block_at(0).unwrap(), b"prefetched"[..]);
+        assert_eq!(reader.block_at(limit_before - 1).unwrap(), b"prefetched"[..]);
+        {
+            let inner = shared.inner.lock().unwrap();
+            assert_eq!(inner.want, 0);
+            assert!(inner.wants.is_empty());
+        }
+
+        // Reading a missing block at or beyond `limit` returns UnexpectedEof immediately
+        // instead of blocking or lifting `limit`.
+        let err = reader.block_at(limit_before).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::UnexpectedEof);
+        {
+            let inner = shared.inner.lock().unwrap();
+            assert_eq!(inner.limit, limit_before);
+            assert_eq!(inner.want, 0);
+            assert!(inner.wants.is_empty());
+        }
+
+        // If a block beyond `limit` happens to already be cached, `block_at` still returns it.
+        shared.test_put_block(limit_before, b"cached");
+        assert_eq!(reader.block_at(limit_before).unwrap(), b"cached"[..]);
+
+        // Dropping the bounded reader must NEVER cancel the prefetched `Shared` stream.
+        drop(reader);
+        assert!(!shared.test_is_cancelled());
+        {
+            let inner = shared.inner.lock().unwrap();
+            assert_eq!(inner.limit, limit_before);
+            assert_eq!(inner.readers, 0);
+        }
+    }
+
+    /// REV-05 regression: `StreamReader::new_bounded` on a windowed (>40 MiB) stream with an
+    /// evicted out-of-window block must return `UnexpectedEof` immediately (< 100 ms) instead of
+    /// deadlocking forever; and `new_bounded_cancellable` exits promptly on cancellation.
+    #[test]
+    fn bounded_stream_reader_exits_promptly_on_windowed_eviction_and_cancel() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        // Construct a >40 MiB windowed stream where block 0 is evicted (`None`) and active want is block 180.
+        let total = 50 * 1024 * 1024;
+        let shared = super::Shared::new(total, 1_800_000, None, false, false);
+        {
+            let mut inner = shared.inner.lock().unwrap();
+            assert!(inner.windowed, "50 MiB stream must be windowed");
+            inner.limit = inner.blocks.len();
+            inner.want = 180;
+            inner.wants.push((1, 180));
+            inner.blocks[0] = None;
+        }
+
+        let t0 = Instant::now();
+        let mut reader = super::StreamReader::new_bounded(shared.clone());
+        let err = reader.block_at(0).expect_err("evicted out-of-window block must fail with UnexpectedEof");
+        assert_eq!(err.kind(), std::io::ErrorKind::UnexpectedEof);
+        assert!(t0.elapsed() < Duration::from_millis(100), "must not hang on evicted block");
+
+        // Cancellable bounded reader waiting on an unpopulated in-window block must exit promptly on cancel.
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel_bg = cancel.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(25));
+            cancel_bg.store(true, Ordering::Release);
+        });
+        let t1 = Instant::now();
+        let mut creader = super::StreamReader::new_bounded_cancellable(shared, cancel);
+        let err2 = creader.block_at(180).expect_err("cancelled bounded reader must abort");
+        assert_eq!(err2.kind(), std::io::ErrorKind::Interrupted);
+        assert!(t1.elapsed() < Duration::from_millis(250), "cancelled reader hung: {:?}", t1.elapsed());
     }
 
     /// A real podcast's newest episode played the way an RSS episode is: found past its

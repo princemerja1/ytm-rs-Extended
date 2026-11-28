@@ -71,8 +71,8 @@ pub struct AnalysisWorker {
 
 impl AnalysisWorker {
     pub fn new(monitor: PlaybackProtectionMonitor) -> Self {
-        let (tx, rx) = bounded::<AnalysisJob>(2);
-        let (tx_progress, rx_progress) = bounded::<AnalysisProgress>(4);
+        let (tx, rx) = bounded::<AnalysisJob>(4);
+        let (tx_progress, rx_progress) = bounded::<AnalysisProgress>(8);
 
         let thread_monitor = monitor.clone();
         let handle = thread::Builder::new()
@@ -402,13 +402,9 @@ impl AnalysisWorker {
         );
         timeline.set_vocals(vocals);
 
-        // Phase 4: Native Musical Structure Intelligence & Section Modeling
-        let structure_analyzer = StructureAnalyzer::new();
-        let structure = structure_analyzer.analyze(&timeline, timeline.rhythm(), timeline.vocals());
-        timeline.set_structure(structure);
-
         // Phase 5: Native Harmonic, Melodic & Energy Compatibility Intelligence
-        // Run high-resolution decimated bass pitch extraction for accurate low-end root tracking.
+        // Run BEFORE structural fingerprinting so Layer-A/B structural context and arbitrary-N
+        // repetition clustering receive high-resolution bass pitch classes and melodic contours!
         let highres_bass = Self::extract_highres_bass_peaks(
             &mono_audio,
             target_rate,
@@ -425,6 +421,22 @@ impl AnalysisWorker {
             stft_config.hop_duration_secs(),
         );
         timeline.set_harmony(harmony);
+
+        // Phase 4 / 6.3: Native Musical Structure, Compact Fingerprints & Arbitrary-N Repetition Intelligence
+        let mut structural_ctx = crate::automix::analysis::structure::CompactStructuralContext::extract_from_timeline(
+            &timeline,
+            timeline.rhythm(),
+            timeline.vocals(),
+            crate::automix::analysis::structure::AnalysisResolution::DetailedWindow,
+        );
+        if let Some(existing) = timeline.structural_context() {
+            structural_ctx.merge_from(existing);
+        }
+        timeline.set_structural_context(structural_ctx);
+
+        let structure_analyzer = StructureAnalyzer::new();
+        let structure = structure_analyzer.analyze(&timeline, timeline.rhythm(), timeline.vocals());
+        timeline.set_structure(structure);
 
         timeline.set_availability(FeatureAvailability::LEVEL_2);
 

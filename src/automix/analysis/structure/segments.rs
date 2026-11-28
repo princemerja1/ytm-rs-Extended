@@ -83,6 +83,10 @@ impl StructuralSegmentClassifier {
         if total_duration <= 0.0 {
             return Vec::new();
         }
+        let effective_track_dur = timeline
+            .source_duration_secs()
+            .unwrap_or(analyzed_end)
+            .max(analyzed_end);
 
         // Collect section division timestamps in absolute source time
         let mut split_times = Vec::with_capacity(boundaries.len() + 2);
@@ -142,9 +146,10 @@ impl StructuralSegmentClassifier {
             let kind = Self::classify_single(
                 is_first,
                 is_last,
-                start_t - analyzed_start,
-                end_t - analyzed_start,
-                total_duration,
+                analyzed_start,
+                start_t,
+                end_t,
+                effective_track_dur,
                 avg_energy,
                 vocal_density,
                 vocals,
@@ -187,9 +192,10 @@ impl StructuralSegmentClassifier {
     fn classify_single(
         is_first: bool,
         is_last: bool,
+        analyzed_start: f32,
         start_t: f32,
         end_t: f32,
-        total_duration: f32,
+        effective_track_dur: f32,
         energy: f32,
         vocal_density: f32,
         vocals: Option<&VocalAnalysis>,
@@ -198,7 +204,7 @@ impl StructuralSegmentClassifier {
             return SegmentKind::Silence;
         }
 
-        if is_first {
+        if is_first && analyzed_start < 5.0 {
             if let Some(v) = vocals {
                 if let Some(ref entry) = v.first_entry {
                     if end_t <= entry.timestamp_secs + 0.5 {
@@ -206,7 +212,7 @@ impl StructuralSegmentClassifier {
                     }
                 }
             }
-            if start_t < total_duration * 0.15 && energy < 0.50 {
+            if start_t < effective_track_dur * 0.15 && energy < 0.50 {
                 return SegmentKind::Intro;
             }
         }
@@ -219,7 +225,7 @@ impl StructuralSegmentClassifier {
                     }
                 }
             }
-            if end_t > total_duration * 0.80 {
+            if end_t > effective_track_dur * 0.80 {
                 return SegmentKind::Outro;
             }
         }
