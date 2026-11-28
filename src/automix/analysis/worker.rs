@@ -92,6 +92,10 @@ impl AnalysisWorker {
         self.tx.try_send(job).is_ok()
     }
 
+    pub fn sender(&self) -> Sender<AnalysisJob> {
+        self.tx.clone()
+    }
+
     pub fn poll_progress(&self) -> Option<AnalysisProgress> {
         self.rx_progress.try_recv().ok()
     }

@@ -62,20 +62,24 @@ impl TransitionScorer {
             0.00
         };
 
-        // 6. Context-adaptive weighting
-        let (w_rhythm, w_phrase, w_vocal, w_harm, w_energy) = if context.has_rhythm_evidence() {
-            (0.25, 0.20, 0.25, 0.15, 0.15)
-        } else {
-            (0.05, 0.15, 0.35, 0.20, 0.25)
-        };
+        // 6. Context-adaptive normalized weighting (strictly sum to 1.00)
+        let (w_rhythm, w_phrase, w_vocal, w_harm, w_bass, w_energy, w_loudness, w_nat) =
+            if context.has_rhythm_evidence() {
+                (0.24, 0.18, 0.18, 0.15, 0.10, 0.05, 0.05, 0.05)
+            } else {
+                (0.04, 0.14, 0.28, 0.20, 0.10, 0.10, 0.08, 0.06)
+            };
 
-        let overall = (w_rhythm * rhythm_score
+        let raw_score = w_rhythm * rhythm_score
             + w_phrase * phrase_score
             + w_vocal * vocal_score
-            + w_harm * (harmonic_score * 0.60 + bass_score * 0.40)
-            + w_energy * (energy_score * 0.60 + loudness_score * 0.40))
-            * (0.80 + 0.20 * naturalness_score)
-            * (0.60 + 0.40 * confidence);
+            + w_harm * harmonic_score
+            + w_bass * bass_score
+            + w_energy * energy_score
+            + w_loudness * loudness_score
+            + w_nat * naturalness_score;
+
+        let overall = raw_score * (0.70 + 0.30 * confidence);
 
         TransitionScoreDecomposition {
             rhythm_score,

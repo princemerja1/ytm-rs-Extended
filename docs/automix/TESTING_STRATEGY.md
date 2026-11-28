@@ -4,9 +4,10 @@
 
 ---
 
-## 1. Test Baseline (Verified — Phase 6 Complete)
+## 1. Test Baseline (Verified — Phase 6.1 Complete)
 
 Running `cargo test --locked` on branch `feature/intelligent-automix` executes **776 passing tests, 0 failures, and 48 ignored tests** (692 upstream tests + **13 Phase 1 `automix` tests** + **8 Phase 1.1 resampler/RT safety tests** + **15 Phase 2 analysis tests** + **8 Phase 2.1 edge-case tests** + **14 Phase 3 rhythmic tests** + **9 Phase 4 vocal & structure tests** + **7 Phase 5 harmonic tests** + **9 Phase 6 transition planner tests** + **1 stress test**). `cargo clippy --locked --all-targets -- -D warnings` passes with **0 warnings**.
+The release binary compiles cleanly (`target\release\ytm-rs.exe`, 47.73 MiB).
 
 ### Phase 6 Automated Tests Added (`src/automix/planner/tests.rs`)
 - `test_planner_matched_bpm_and_compatible_key`: Verifies identical BPM (128 vs 128) and compatible keys ($C \to G$) produce musical overlap $\ge 2.0\text{s}$ with downbeat alignment and high score ($\ge 0.70$).
@@ -120,6 +121,25 @@ Because the development workstation (Intel Core i9-14900HX, 24C/32T) is substant
    - Verify end-to-end multi-dimensional transition evaluation across overlap windows.
 7. **Silence and Noise Rejection:**
    - Assert zero panics, no NaN/Inf outputs, and clean fallback to `MusicalKey::Unknown` under pure digital silence and flat noise.
+
+### 2.7 Phase 6.1: Real-World Listening Validation & Intelligent AutoMix Audit Protocol
+1. **Three-Mode Listening Comparison:**
+   - **Mode A (Control / Upstream Baseline):** `YTM_AUTOMIX_DEV=0`. Native single-deck upstream playback with standard gapless or single-deck crossfade.
+   - **Mode B (Fixed Fallback Crossfade):** `YTM_AUTOMIX_DEV=1`, `YTM_AUTOMIX_MODE=fixed`. 5-second blind crossfade without MIR intelligence.
+   - **Mode C (Phase 6 Intelligent AutoMix):** `YTM_AUTOMIX_DEV=1`, `YTM_AUTOMIX_MODE=intelligent`. Full MIR pipeline, dual-deck analysis, musical scoring, downbeat alignment, and vocal clash avoidance.
+2. **Standard 32-Transition Test Matrix:**
+   - Evaluated across 8 distinct musical genres and edge cases documented in `LISTENING_TEST_MATRIX.md`:
+     - Pop / Vocal Anthems (Vocal-to-Vocal clash prevention and instrumental verse insertion).
+     - Electronic / EDM (Matched-BPM downbeat-aligned phrase transitions).
+     - Hip-Hop / Rap (Short spoken ad-lib vs sustained lead vocal blending).
+     - Rock / Alternative (Cold drum/guitar abrupt endings vs fading tails).
+     - Acoustic / Singer-Songwriter (Low-energy delicate acoustic fades).
+     - Jazz / Classical (Complex chord progressions, non-4/4 time signatures, rubato rejection).
+     - Ambient / Downtempo (Slow evolving pads, extended smooth harmonic glides).
+     - Challenging & Adversarial Pairs (Significant tempo mismatches, key clashes, abrupt cold stops).
+3. **Structured User Evaluation Protocol:**
+   - Qualitative scoring template in `LISTENING_FEEDBACK_TEMPLATE.md` evaluating Rhythmic Continuity, Harmonic Compatibility, Vocal Integrity, Energy & Volume Balance, and Overall Musical Naturalness.
+   - Live telemetry monitoring using `scripts/monitor-automix-resources.ps1` tracking CPU %, memory working set, and ring buffer underruns.
 
 ---
 

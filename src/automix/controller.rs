@@ -227,12 +227,19 @@ impl AutoMixController {
         let _ = self.workers[self.primary_worker].submit(job);
 
         self.primary.generation = generation;
-        self.primary.shared = shared;
-        self.primary.cancel_flag = Some(cancel);
+        self.primary.shared = shared.clone();
+        self.primary.cancel_flag = Some(cancel.clone());
         self.primary.meta = Some(meta);
         self.primary.duration_ms = duration_ms;
         self.primary.fallback_duration_ms = duration_ms;
         self.primary.seekable = seekable;
+
+        if !self.config.force_fixed
+            && let Some(worker) = &self.analysis_worker
+            && let Some(s) = shared.as_ref()
+        {
+            spawn_analysis_feeder(worker.sender(), generation, s.clone(), cancel);
+        }
 
         let _ = self.channels.cmd_tx.send(MixerCmd::LoadPrimary {
             generation,
@@ -290,12 +297,19 @@ impl AutoMixController {
 
         let dur_ms = shared.as_ref().map_or(fallback_duration_ms, |s| if s.duration_ms > 0 { s.duration_ms } else { fallback_duration_ms });
         self.secondary.generation = generation;
-        self.secondary.shared = shared;
-        self.secondary.cancel_flag = Some(cancel);
+        self.secondary.shared = shared.clone();
+        self.secondary.cancel_flag = Some(cancel.clone());
         self.secondary.meta = Some(meta);
         self.secondary.duration_ms = dur_ms;
         self.secondary.fallback_duration_ms = fallback_duration_ms;
         self.secondary.seekable = false;
+
+        if !self.config.force_fixed
+            && let Some(worker) = &self.analysis_worker
+            && let Some(s) = shared.as_ref()
+        {
+            spawn_analysis_feeder(worker.sender(), generation, s.clone(), cancel);
+        }
 
         let _ = self.channels.cmd_tx.send(MixerCmd::LoadSecondary {
             generation,
@@ -332,12 +346,54 @@ impl AutoMixController {
         self.armed_plan.as_ref()
     }
 
+    /// Attempt to re-plan with newly arrived musical analysis before transition start frame.
+    pub fn try_replan_intelligent_schedule(&mut self) -> bool {
+        if self.config.force_fixed {
+            return false;
+        }
+        let out_gen = self.primary.generation;
+        let in_gen = self.secondary.generation;
+        if out_gen == 0 || in_gen == 0 {
+            return false;
+        }
+        let cur_clock = self.rendered_frames();
+        if let Some(armed) = &self.armed_schedule {
+            // Require at least 100ms headroom before transition start
+            let margin = self.format.frames_for_duration(Duration::from_millis(100));
+            if cur_clock + margin >= armed.start_frame {
+                return false;
+            }
+        }
+        if let Some((new_sched, plan)) = self.compute_intelligent_schedule(out_gen, in_gen) {
+            log::info!(
+                "automix: [Intelligent Plan] Armed {}->{}: style={}, dur={:.2}s, start_frame={}, score={:.2} ({})",
+                out_gen,
+                in_gen,
+                plan.style.as_str(),
+                plan.duration_secs,
+                new_sched.start_frame,
+                plan.scores.overall_score,
+                plan.rationale
+            );
+            if matches!(self.sm.apply(StateEvent::ArmTransition(new_sched)), StepOutcome::Accepted { .. }) {
+                self.armed_schedule = Some(new_sched);
+                self.armed_plan = Some(plan);
+                let _ = self.channels.cmd_tx.send(MixerCmd::ArmTransition(new_sched));
+                return true;
+            }
+        }
+        false
+    }
+
     /// Compute an intelligent transition plan and schedule using the musical feature timelines.
     fn compute_intelligent_schedule(
         &self,
         out_gen: u64,
         in_gen: u64,
     ) -> Option<(TransitionSchedule, crate::automix::planner::types::TransitionPlan)> {
+        if self.config.force_fixed {
+            return None;
+        }
         if self.primary.timeline.is_none() && self.secondary.timeline.is_none() {
             return None;
         }
@@ -441,6 +497,7 @@ impl AutoMixController {
     pub fn poll(&mut self) -> Vec<ControllerNotice> {
         self.reclaim_dropped();
 
+        let mut progress_items = Vec::new();
         if let Some(worker) = &self.analysis_worker {
             let fill_frames = self.primary_buffer_occupancy_frames();
             let fill_ms = self.format.ms_for_frames(fill_frames as u64) as usize;
@@ -451,11 +508,19 @@ impl AutoMixController {
             }
 
             while let Some(progress) = worker.poll_progress() {
-                if self.primary.generation == progress.job_id {
-                    self.primary.timeline = Some(progress.timeline.clone());
-                } else if self.secondary.generation == progress.job_id {
-                    self.secondary.timeline = Some(progress.timeline);
-                }
+                progress_items.push(progress);
+            }
+        }
+
+        for progress in progress_items {
+            if self.primary.generation == progress.job_id {
+                log::info!("automix: primary timeline ready (gen {}) - lvl {:?}", progress.job_id, progress.level_completed);
+                self.primary.timeline = Some(progress.timeline.clone());
+                self.try_replan_intelligent_schedule();
+            } else if self.secondary.generation == progress.job_id {
+                log::info!("automix: secondary timeline ready (gen {}) - lvl {:?}", progress.job_id, progress.level_completed);
+                self.secondary.timeline = Some(progress.timeline);
+                self.try_replan_intelligent_schedule();
             }
         }
 
@@ -555,4 +620,60 @@ impl Drop for AutoMixController {
     fn drop(&mut self) {
         self.shutdown();
     }
+}
+
+/// Spawns a background worker to decode audio from a live stream and feed an `AnalysisJob` to the analysis worker.
+fn spawn_analysis_feeder(
+    worker_tx: crossbeam_channel::Sender<crate::automix::analysis::AnalysisJob>,
+    generation: u64,
+    shared: Arc<Shared>,
+    cancel: Arc<AtomicBool>,
+) {
+    let _ = std::thread::Builder::new()
+        .name(format!("automix-feed-{generation}"))
+        .spawn(move || {
+            if cancel.load(Ordering::Relaxed) {
+                return;
+            }
+            let Ok(mut dec) = crate::stream::decoder(shared, false) else {
+                return;
+            };
+            use rodio::Source;
+            let rate = dec.sample_rate().get();
+            let ch = dec.channels().get();
+            // Read up to 240 seconds of audio samples
+            let max_samples = (rate as usize) * (ch as usize) * 240;
+            let mut samples = Vec::with_capacity((rate as usize * ch as usize * 30).min(max_samples));
+            let chunk_frames = 2048;
+            let chunk_size = chunk_frames * (ch as usize);
+            let mut chunk = vec![0.0f32; chunk_size];
+
+            while !cancel.load(Ordering::Relaxed) && samples.len() < max_samples {
+                let mut got = 0;
+                for s in dec.by_ref().take(chunk_size) {
+                    chunk[got] = s;
+                    got += 1;
+                }
+                if got == 0 {
+                    break;
+                }
+                samples.extend_from_slice(&chunk[..got]);
+            }
+
+            if cancel.load(Ordering::Relaxed) || samples.is_empty() {
+                return;
+            }
+
+            let job = crate::automix::analysis::AnalysisJob {
+                job_id: generation,
+                audio_samples: samples,
+                channels: ch,
+                sample_rate: rate,
+                target_level: crate::automix::analysis::AnalysisLevel::Level2,
+                deadline: crate::automix::analysis::AnalysisDeadline::with_duration(Duration::from_secs(45)),
+                category: crate::automix::analysis::HardwareCategory::detect(),
+                cancellation_token: cancel,
+            };
+            let _ = worker_tx.send(job);
+        });
 }

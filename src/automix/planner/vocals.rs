@@ -37,14 +37,18 @@ impl VocalCompatibilityScorer {
             VocalRegime::VocalToInstrumental => 0.88,
             // Outgoing instrumental blending into incoming song before or as vocals enter
             VocalRegime::InstrumentalToVocal => 0.82,
-            // Simultaneous vocals: high risk of distracting lyrical / melodic clash
+            // Simultaneous vocals: check overlap duration for compatible blend vs severe clash
             VocalRegime::VocalToVocal => {
-                // If overlap is very short (< 1.5s), clash is minimal; otherwise penalize heavily
                 let overlap_dur = (end_a - start_a).min(end_b - start_b);
-                if overlap_dur <= 1.5 {
-                    0.60
+                if overlap_dur <= 2.0 {
+                    // Compatible short vocal overlap (e.g. ad-libs, harmony, or vocal decay tail)
+                    0.65
+                } else if overlap_dur <= 4.0 {
+                    // Moderate vocal overlap: penalized
+                    0.40
                 } else {
-                    0.20
+                    // Extended clashing singing (> 4.0s): severe penalty
+                    0.15
                 }
             }
         };

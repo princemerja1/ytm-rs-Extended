@@ -107,7 +107,12 @@ flowchart LR
 - **Verification:** 9 dedicated automated synthetic tests verifying matched BPM, vocal clash avoidance, buffer starvation, capability rejection, small/medium/large BPM deltas, meter mismatches, 4 vocal regimes, cold endings/silence, and a 500-iteration stress/determinism suite.
 - **Performance:** $1.45\text{ ms}$ average planning latency; zero heap allocations on real-time mixer thread.
 
-### Phase 7: Adaptive Pitch-Preserving Tempo Synchronization *(NEXT UP — Awaiting User Authorization; DO NOT IMPLEMENT YET)*
+### Phase 6.1: Real-World Listening Validation & Intelligent AutoMix Audit *(IMPLEMENTED & VERIFIED; Awaiting User Evaluation — see `PHASE_6_1_REPORT.md`)*
+- **Objectives:** Execute end-to-end integration audit of live playback pipeline, wire background analysis feed to live tracks, enable dynamic transition re-planning upon timeline arrival, normalize base scoring weights to exact 1.000, reconcile vocal overlap bounds, deliver 3 evaluation playback modes (A, B, C), provide developer PowerShell launcher and real-time resource monitor, and establish 32-transition listening test matrix.
+- **Scope:** `src/automix/controller.rs`, `src/automix/mod.rs`, `src/automix/planner/{scoring,vocals,candidates,styles,fallback}.rs`, `scripts/automix-listening-test.ps1`, `scripts/monitor-automix-resources.ps1`, `docs/automix/LIVE_LISTENING_TEST_GUIDE.md`, `docs/automix/LISTENING_TEST_MATRIX.md`, `docs/automix/LISTENING_FEEDBACK_TEMPLATE.md`, `docs/automix/LIVE_PLAYBACK_DIAGNOSTICS.md`, `docs/automix/PHASE_6_1_REPORT.md`.
+- **Status:** Automated gates 100% verified (776 passed, 0 failures, 48 ignored; 0 Clippy warnings; release binary built). Manual listening validation in progress awaiting project owner evaluation. Phase 7 suspended until listening sign-off.
+
+### Phase 7: Adaptive Pitch-Preserving Tempo Synchronization *(NEXT UP — Suspended pending Phase 6.1 User Evaluation; DO NOT IMPLEMENT YET)*
 - **Objectives:** Integrate independent per-deck pitch-preserving time stretching (benchmarking Signalsmith Stretch vs SoundTouch vs upstream WSOLA), supporting smooth BPM ramp envelopes (e.g., Track A gently ramps halfway toward Track B, Track B enters at matched BPM and ramps smoothly to native BPM) within musically safe stretch caps (e.g., ±6–8%, tighter for vocals/acoustic).
 - **Scope:** `src/automix/dsp/stretch.rs` wired per-deck into `DualDeckMixer`.
 - **Prerequisites:** Phase 1 dual-deck mixer + Phase 6 tempo-ramp curve in `TransitionPlan`.

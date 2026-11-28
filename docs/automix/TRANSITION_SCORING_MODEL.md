@@ -8,23 +8,25 @@ The composite score $S \in [0.0, 1.0]$ is computed as:
 
 $$S = \sum_{i=1}^{8} w_i \cdot s_i$$
 
-Subject to the normalization condition:
+Subject to the strict normalization condition:
 
-$$\sum_{i=1}^{8} w_i = 1.0$$
+$$\sum_{i=1}^{8} w_i = 1.000$$
 
 ---
 
-## 2. Core Scoring Dimensions & Base Weights
+## 2. Core Scoring Dimensions & Normalized Base Weights
 
 | Dimension | Weight ($w_i$) | Scorer Module | Evaluates |
 | :--- | :---: | :--- | :--- |
-| **Rhythm & Beat Alignment** | $0.25$ | `alignment.rs` | Beat phase error ($\le 30\text{ ms}$), downbeat snapping, tempo delta ($\Delta\text{BPM}$), phase drift. |
-| **Phrase & Structural Coincidence** | $0.20$ | `windows.rs` | Snapping to 4-bar/8-bar boundaries, major section boundaries, outro starts, drop points. |
-| **Vocal Clash Avoidance** | $0.20$ | `vocals.rs` | Vocal regime evaluation ($I \to I, V \to I, I \to V, V \to V$), protection of outgoing decay tails, preventing simultaneous singing. |
+| **Rhythm & Beat Alignment** | $0.24$ | `alignment.rs` | Beat phase error ($\le 30\text{ ms}$), downbeat snapping, tempo delta ($\Delta\text{BPM}$), cumulative phase drift. |
+| **Phrase & Structural Coincidence** | $0.18$ | `windows.rs` | Snapping to 4-bar/8-bar boundaries, major section boundaries, outro starts, drop points. |
+| **Vocal Clash Avoidance** | $0.18$ | `vocals.rs` | Vocal regime evaluation ($I \to I, V \to I, I \to V, V \to V$), protection of outgoing decay tails, preventing simultaneous singing. |
 | **Harmonic & Key Consonance** | $0.15$ | `harmony.rs` | Camelot circular wheel distance, relative major/minor compatibility, chord progression consonance. |
 | **Low-End Bass Clash Penalty** | $0.10$ | `harmony.rs` | Detection of competing sub-bass fundamentals (semitone / tritone clash) during simultaneous low-frequency overlap. |
-| **Energy Trajectory & Loudness** | $0.05$ | `energy.rs` | Dynamic continuity, transition during natural energy dips, loudness delta ($\Delta\text{LUFS}$) headroom matching. |
-| **Musical Naturalness Heuristic** | $0.05$ | `scoring.rs` | Preference for standard DJ overlap durations (4-bar, 2-bar) over non-musical fractional durations. |
+| **Energy Trajectory** | $0.05$ | `energy.rs` | Dynamic energy continuity, transition during natural energy dips, breakdowns, or outro fades. |
+| **Loudness Balance Headroom** | $0.05$ | `energy.rs` | Loudness delta ($\Delta\text{LUFS}$) headroom matching, preventing abrupt volume drops or surges. |
+| **Musical Naturalness Heuristic** | $0.05$ | `scoring.rs` | Preference for standard musical overlap durations (4-bar, 2-bar) over non-musical fractional durations. |
+| **Total** | **$1.00$** | — | Strictly normalized: $\sum_{i=1}^8 w_i = 1.000$. |
 
 ---
 
@@ -34,21 +36,20 @@ The transition scorer adapts weights dynamically based on available evidence and
 
 ```mermaid
 flowchart TD
-    BaseWeights["Base Weights<br/>(Rhythm: 0.25, Phrase: 0.20, Vocal: 0.20, Harm: 0.15, Bass: 0.10, Energy: 0.05, Nat: 0.05)"]
+    BaseWeights["Base Weights (Sum = 1.000)<br/>Rhythm: 0.24, Phrase: 0.18, Vocal: 0.18, Harm: 0.15, Bass: 0.10, Energy: 0.05, Loud: 0.05, Nat: 0.05"]
     Regime{"Context Checks"}
     BaseWeights --> Regime
     
-    Regime -->|Both Vocals Present| BoostVocal["Boost Vocal Weight to 0.35<br/>Reduce Harmonic / Phrase Weights"]
-    Regime -->|Pure Instrumental Tracks| DropVocal["Drop Vocal Weight to 0.05<br/>Boost Harmonic to 0.25, Phrase to 0.25"]
-    Regime -->|Large Tempo Delta > 12 BPM| BoostRhythm["Boost Rhythm & Naturalness<br/>Penalize Long Blends"]
-    Regime -->|Buffer Starved| GaplessOverride["Force Gapless / Short Fade<br/>Zero Musical Weighting"]
+    Regime -->|Standard Rhythm Evidence| StandardWeights["Rhythm-Present Weights (Sum = 1.000)<br/>Rhythm: 0.24, Phrase: 0.18, Vocal: 0.18, Harm: 0.15, Bass: 0.10, Energy: 0.05, Loud: 0.05, Nat: 0.05"]
+    Regime -->|Beatless / Ambient Music| NoRhythmWeights["Beatless Adaptive Weights (Sum = 1.000)<br/>Rhythm: 0.04, Phrase: 0.14, Vocal: 0.28, Harm: 0.20, Bass: 0.10, Energy: 0.10, Loud: 0.08, Nat: 0.06"]
+    Regime -->|Buffer Starved| GaplessOverride["Emergency Instantaneous Handoff<br/>Zero Musical Weighting (Anti-Click Micro-Ramp &le; 10ms)"]
     
-    BoostVocal & DropVocal & BoostRhythm & GaplessOverride --> Normalized["Normalized Dynamic Weights (Sum = 1.0)"]
+    StandardWeights & NoRhythmWeights & GaplessOverride --> Normalized["Normalized Dynamic Weights (Sum = 1.0)"]
 ```
 
 ---
 
-## 4. Vocal Regime Scoring Penalties
+## 4. Vocal Regime Scoring Penalties & Compatible Overlaps
 
 Vocal clash is one of the most prominent cognitive distractions for human listeners. The scoring model categorizes proposed overlaps into four regimes:
 
@@ -65,8 +66,9 @@ Vocal clash is one of the most prominent cognitive distractions for human listen
    - If overlap continues into incoming singing: score drops to $0.50$.
 4. **`VocalToVocal` ($V \to V$)**:
    - Both tracks contain active vocals during the proposed window.
-   - Overlapping simultaneous singing is heavily penalized: score $= 0.10 - 0.25$.
-   - Planner actively prefers short crossfades ($\le 2.0\text{s}$) or post-vocal handoffs to avoid clash.
+   - **Compatible Overlap Policy**: The planner does not universally prohibit overlapping vocals. Short overlaps ($\le 2.0\text{ s}$) representing background harmonies, ad-libs, or fading vocal decay tails are permitted with moderate score ($0.65$).
+   - Moderate overlap ($2.0\text{ s} - 4.0\text{ s}$) is penalized ($0.40$).
+   - Overlaps exceeding $4.0\text{ s}$ of simultaneous singing are heavily penalized ($0.15$) and strictly bounded by the candidate selector ($\le 4.0\text{ s}$).
 
 ---
 
@@ -76,8 +78,9 @@ Before a candidate is eligible for selection, it must pass mandatory physical an
 
 $$\text{Eligible} = \bigwedge_{j} C_j = \text{True}$$
 
-1. **Positive Timestamps**: All start, end, and duration values must be strictly non-negative and finite (`!is_nan()`).
+1. **Positive Future Timestamps**: All start, end, and duration values must be strictly non-negative, finite (`!is_nan()`), and $t_{\text{start}}$ must not be in the past relative to current outgoing source playback position ($t_{\text{start}} \ge t_{\text{curr}}$).
 2. **Duration Headroom**: Proposed duration must not exceed remaining track audio.
-3. **Buffer Health Requirement**: If buffer is `Starved`, duration must be $\le 0.50\text{s}$.
-4. **Capability Match**: The candidate's `required_capabilities` must be supported by the host executor (`ExecutionCapabilities::phase1_5_baseline()`).
+3. **Buffer Health Requirement**: If buffer is `Starved`, duration must be $\le 0.50\text{s}$ (instantaneous handoff with $\le 10\text{ ms}$ anti-click micro-ramp).
+4. **Capability Match**: The candidate's `required_capabilities` must be fully supported by the host executor (`ExecutionCapabilities::phase1_5_baseline()`).
 5. **Generation Match**: The plan must strictly match `outgoing_generation` and `incoming_generation`.
+6. **Gapless Handoff Specification**: `GaplessHandoff` is an instantaneous track handoff / zero-duration cut with a minimal $10\text{ ms}$ anti-click micro-ramp, NOT a crossfade.

@@ -205,6 +205,8 @@ pub struct DevConfig {
     pub envelope: EnvelopeKind,
     /// Emit periodic off-callback diagnostics logs (`YTM_AUTOMIX_DIAG=1`).
     pub log_diagnostics: bool,
+    /// Force fixed non-intelligent crossfade (Mode B: `YTM_AUTOMIX_MODE=fixed` or `YTM_AUTOMIX_FORCE_DEFAULT=1`).
+    pub force_fixed: bool,
 }
 
 impl Default for DevConfig {
@@ -216,6 +218,7 @@ impl Default for DevConfig {
             stage_lead_secs: 12,
             envelope: EnvelopeKind::EqualPower,
             log_diagnostics: false,
+            force_fixed: false,
         }
     }
 }
@@ -231,6 +234,16 @@ impl DevConfig {
                 return None;
             }
             let mut cfg = Self::default();
+            let mode = std::env::var("YTM_AUTOMIX_MODE").unwrap_or_default().trim().to_lowercase();
+            let force_fixed = mode == "fixed"
+                || mode == "default"
+                || std::env::var("YTM_AUTOMIX_FORCE_DEFAULT").is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+            cfg.force_fixed = force_fixed;
+            if force_fixed {
+                // Mode B baseline: default 5000ms fixed crossfade unless explicitly overridden
+                cfg.overlap_ms = 5_000;
+            }
+
             if let Ok(secs) = trimmed.parse::<f32>()
                 && secs > 0.0
                 && trimmed != "1"

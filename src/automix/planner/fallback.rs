@@ -27,8 +27,8 @@ impl FallbackPlanner {
             || remaining_secs < 1.0
             || in_dur_secs < 2.0
         {
-            // Level 3: Near-gapless direct handoff
-            (TransitionStyle::GaplessHandoff, 0.35f32.min(remaining_secs), EnvelopeKind::Linear)
+            // Level 3: Instantaneous direct handoff with anti-click micro-ramp (<= 10ms)
+            (TransitionStyle::GaplessHandoff, 0.01f32.min(remaining_secs), EnvelopeKind::Linear)
         } else if matches!(context.buffer_health, BufferHealth::Marginal) || remaining_secs < 3.0 {
             // Level 2: Short smooth fade
             (TransitionStyle::ShortSmoothFade, 1.50f32.min(remaining_secs), EnvelopeKind::SmoothFadeIn)
@@ -41,7 +41,7 @@ impl FallbackPlanner {
         let out_start = (out_end - dur_secs).max(0.0);
         let in_start = 0.0;
         let in_end = dur_secs.min(in_dur_secs);
-        let actual_dur = (out_end - out_start).min(in_end - in_start).max(0.20);
+        let actual_dur = (out_end - out_start).min(in_end - in_start).max(0.01);
 
         let dur_frames = (actual_dur * context.sample_rate as f32) as u64;
         let lead_secs = (out_start - cur_out_secs).max(0.05);

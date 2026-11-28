@@ -56,7 +56,7 @@ impl ExecutionCapabilities {
 /// Taxonomy of DJ transition styles.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub enum TransitionStyle {
-    /// Near-zero overlap direct handoff at measure boundary (0.1 - 0.5s).
+    /// Instantaneous track handoff at boundary with an anti-click micro-ramp (<= 10ms), not a crossfade.
     #[default]
     GaplessHandoff,
     /// Short smooth equal-power crossfade (1.0 - 3.0s).

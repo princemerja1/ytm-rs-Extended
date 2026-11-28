@@ -68,7 +68,8 @@ impl CandidateGenerator {
                     let in_end = (in_start + dur).min(in_dur_secs);
                     let actual_dur = (out_end - out_start).min(in_end - in_start);
 
-                    if actual_dur < 0.20 {
+                    let current_out_secs = context.current_outgoing_source_ms as f32 / 1000.0;
+                    if actual_dur < 0.20 || out_start < current_out_secs {
                         continue;
                     }
 

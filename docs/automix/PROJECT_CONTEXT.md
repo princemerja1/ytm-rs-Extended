@@ -70,7 +70,16 @@
     - Located under `src/automix/analysis/harmony/` (14 files: `tuning.rs`, `chroma.rs`, `camelot.rs`, `key.rs`, `chords.rs`, `modulation.rs`, `melody.rs`, `dissonance.rs`, `bass.rs`, `energy.rs`, `compatibility.rs`, `confidence.rs`, `mod.rs`, `tests.rs`).
     - Parabolic sub-bin reference tuning estimation ($[-50.0, +50.0]\text{ cents}$), log-frequency HPCP chroma with harmonic weighting ($1/h$), complete 24-key Camelot/Open Key circular mapping, blended Krumhansl-Schmuckler and modern Temperley key profiling with natural minor adaptation ($r=0.961$ on natural minor), 10-chord template recognition with median smoothing and bass confirmation, sliding window key modulation detection, melodic pitch evidence and interval consonance scoring, Plomp-Levelt psychoacoustic dissonance over top $N \le 8$ peaks, dominant bass semitone clash penalization ($0.05$ score), macro/micro energy trajectory slopes, loudness delta & headroom compatibility, and pairwise multi-dimensional musical compatibility evaluation.
     - Verified throughput: **$38.71\times–81.15\times$ real-time**; memory footprint: **$273.01–723.70\text{ KiB}$/min**; Profile H disabled baseline: **$0.00\text{ ms}$ CPU and $0.00\text{ KiB}$ RAM**.
-  - **Test Baseline:** **767 passed, 0 failed, 48 ignored** (`cargo test --locked`), **0 clippy warnings** (`cargo clippy --locked --all-targets -- -D warnings`).
+  - **Phase 6 Intelligent Transition Candidate Generation & Scoring (Fully Implemented & Verified):**
+    - Located under `src/automix/planner/` (17 specialized modules: `styles.rs`, `types.rs`, `context.rs`, `windows.rs`, `duration.rs`, `alignment.rs`, `vocals.rs`, `harmony.rs`, `energy.rs`, `constraints.rs`, `confidence.rs`, `scoring.rs`, `candidates.rs`, `selection.rs`, `fallback.rs`, `diagnostics.rs`, `tests.rs`).
+    - Synthesizes all Phase 2–5 musical features to plan sample-accurate transitions across 12 styles, with explainable score decomposition and 5-level safe fallback hierarchy.
+  - **Phase 6.1 Real-World Listening Validation & Intelligent AutoMix Audit (Implemented & Awaiting User Evaluation):**
+    - Wired live stream decoding feeder (`spawn_analysis_feeder`) to `AnalysisWorker` in `src/automix/controller.rs`.
+    - Enabled dynamic transition re-planning upon timeline arrival (`try_replan_intelligent_schedule`).
+    - Normalized base scoring weights to strictly sum to 1.000 ($0.24, 0.18, 0.18, 0.15, 0.10, 0.05, 0.05, 0.05$).
+    - Reconciled vocal overlap bounds ($\le 2.0\text{ s}$ compatible, $\le 4.0\text{ s}$ max blend) and clarified `GaplessHandoff` as instantaneous cut ($\le 10\text{ ms}$ micro-ramp).
+    - Established 3 listening modes (A, B, C), PowerShell launcher (`scripts/automix-listening-test.ps1`), live resource monitor (`scripts/monitor-automix-resources.ps1`), and 32-transition test matrix.
+  - **Test Baseline:** **776 passed, 0 failed, 48 ignored** (`cargo test --locked`), **0 clippy warnings** (`cargo clippy --locked --all-targets -- -D warnings`).
 - **Existing Reusable Crates Already in `Cargo.lock`:** `rtrb 0.4.1`, `realfft 3.5.1`, `rustfft 6.4.1`, `crossbeam-channel 0.5.17`, `rodio 0.22.2`, `symphonia 0.5.5`, `rusty-opus 1.0.2`, `tokio 1.53.2`, `windows 0.62.2`.
 - **Do-Not-Touch Auth/Security Files:** `src/vault.rs`, `src/login.rs`, `src/webmusic.rs` (`Session`), `src/ytmapi.rs`, `src/turnstile.rs`, `src/lastfm.rs`, `src/listenbrainz.rs`, `src/transfer/*`, `src/proxy.rs`.
 
@@ -145,3 +154,11 @@
 | `PHASE_5_MANUAL_TESTING.md` | Procedures for manual verification with diverse audio styles, synthetic tones, keys, and chords |
 | `FEATURE_SCHEMA.md` | FeatureTimeline schema hierarchy, bounded memory footprint, and availability flags |
 | `PHASE_5_REPORT.md` | Complete structured Phase 5 execution report & Phase 6 readiness assessment |
+| `INTELLIGENT_TRANSITION_PLANNER.md` | Phase 6 architectural design, capability matching, and fallback hierarchy |
+| `TRANSITION_SCORING_MODEL.md` | Multi-objective scoring formulation, normalized base weights, and vocal regime rules |
+| `PHASE_6_REPORT.md` | Complete structured Phase 6 execution report & baseline validation |
+| `LIVE_LISTENING_TEST_GUIDE.md` | Phase 6.1 step-by-step user listening evaluation guide and launcher manual |
+| `LISTENING_TEST_MATRIX.md` | Phase 6.1 32-transition musical test matrix across 8 genres and challenging pairs |
+| `LISTENING_FEEDBACK_TEMPLATE.md` | Clean, 1-minute user feedback and defect reporting form |
+| `LIVE_PLAYBACK_DIAGNOSTICS.md` | Live playback log signatures, telemetry metrics, and troubleshooting reference |
+| `PHASE_6_1_REPORT.md` | Complete structured Phase 6.1 integration audit, defect fixes, and validation report |
